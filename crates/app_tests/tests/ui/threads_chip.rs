@@ -21,7 +21,7 @@ fn the_threads_chip_lists_each_open_thread_and_jumps_to_one(cx: &mut TestAppCont
     );
     let panel = shell.diff_panel();
     let cards = shell.update(|_, cx| panel.read(cx).cards().clone());
-    // The open threads, in the menu's order, by their index in the cards.
+    // The open threads, by their index in the cards.
     let open: Vec<usize> = shell.update(|_, cx| {
         let cards = cards.read(cx);
         cards
@@ -33,11 +33,22 @@ fn the_threads_chip_lists_each_open_thread_and_jumps_to_one(cx: &mut TestAppCont
             .collect()
     });
     assert!(open.len() >= 2, "the fixture has open threads");
-    let thread = open[0];
-    assert!(
-        shell.update(|_, cx| cards.read(cx).block_of(thread).is_some()),
-        "the first one has a card"
-    );
+    // The menu lists them in diff order: by file, then line, an outdated one
+    // at the top of its file first.
+    let thread = shell.update(|_, cx| {
+        cards
+            .read(cx)
+            .placements()
+            .iter()
+            .filter(|p| open.contains(&p.thread))
+            .min_by_key(|p| match p.anchor {
+                diff::Anchor::Line { file, line, .. } => (file, line + 1),
+                diff::Anchor::FileTop { file } => (file, 0),
+            })
+            .map(|p| p.thread)
+            .expect("an open thread has a card")
+    });
+    let view = shell.diff_view();
 
     let body = shell.bounds_of("diff-body");
     shell.scroll_at(body.center(), 100_000.0);
@@ -60,7 +71,6 @@ fn the_threads_chip_lists_each_open_thread_and_jumps_to_one(cx: &mut TestAppCont
     assert!(shell.menu_items().is_none(), "picking one closes the menu");
     let at = diff_scrolled(&mut shell);
     assert!(at < away, "the diff scrolled back up: {at} from {away}");
-    let view = shell.diff_view();
     let (current, shown) = shell.update(|_, cx| {
         let cards = cards.read(cx);
         let view = view.read(cx);

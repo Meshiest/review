@@ -1,7 +1,8 @@
 //! The header's "N open threads" chip and its menu: one entry per open
-//! thread, each jumping to its card in the diff the way `]t` does. A thread
+//! thread in diff order, each jumping to its card the way `]t` does. A thread
 //! on a file this diff does not have is listed, disabled.
 
+use diff::Anchor;
 use forge::model::{Thread, ThreadId};
 use gpui::{
     AnyElement, App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -11,7 +12,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
 use super::drafts_menu::{excerpt, row};
 use crate::session::Session;
-use crate::threads::{ThreadCards, line_label};
+use crate::threads::{Placement, ThreadCards, line_label};
 use crate::ui::{self, MenuTrigger};
 
 /// One open thread as its menu entry shows it.
@@ -31,20 +32,51 @@ pub(crate) fn is_open(thread: &Thread) -> bool {
     thread.anchor.is_some() && !thread.is_resolved()
 }
 
-/// The open threads, in the order the forge lists them.
+/// The open threads, in the order the diff shows them.
 pub(crate) fn entries(cards: &ThreadCards) -> Vec<ThreadEntry> {
-    cards
-        .threads()
+    let threads = cards.threads();
+    diff_order(threads, cards.placements())
+        .into_iter()
+        .map(|ix| {
+            let thread = &threads[ix];
+            ThreadEntry {
+                id: thread.id.clone(),
+                place: place(thread),
+                excerpt: first_comment(thread),
+                shown: cards.block_of(ix).is_some(),
+            }
+        })
+        .collect()
+}
+
+/// The indexes of the open threads by file in diff order, then line; the
+/// ones on files the diff does not have go last, by path and line.
+fn diff_order(threads: &[Thread], placements: &[Placement]) -> Vec<usize> {
+    let mut open: Vec<_> = threads
         .iter()
         .enumerate()
         .filter(|(_, thread)| is_open(thread))
-        .map(|(ix, thread)| ThreadEntry {
-            id: thread.id.clone(),
-            place: place(thread),
-            excerpt: first_comment(thread),
-            shown: cards.block_of(ix).is_some(),
+        .map(|(ix, thread)| {
+            let placed = placements.iter().find(|p| p.thread == ix);
+            let file = placed.map_or(u32::MAX, |p| p.anchor.file().0);
+            let line = match placed.map(|p| p.anchor) {
+                Some(Anchor::Line { line, .. }) => line + 1,
+                Some(Anchor::FileTop { .. }) => 0,
+                None => thread
+                    .anchor
+                    .as_ref()
+                    .and_then(|anchor| anchor.best_position())
+                    .map_or(0, |position| position.line.line),
+            };
+            let path = match placed {
+                Some(_) => "",
+                None => thread.anchor.as_ref().map_or("", |a| a.path.as_str()),
+            };
+            ((file, path, line), ix)
         })
-        .collect()
+        .collect();
+    open.sort_by(|a, b| a.0.cmp(&b.0));
+    open.into_iter().map(|(_, ix)| ix).collect()
 }
 
 /// `src/a.rs  line 31`, marked when the thread is outdated.
@@ -136,4 +168,79 @@ pub(super) fn chip(
                 })
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use diff::{FileIx, Side};
+    use forge::model::{LineRef, Position, Resolution};
+
+    use super::*;
+
+    fn thread(path: &str, line: u32) -> Thread {
+        Thread {
+            id: ThreadId::new(format!("{path}:{line}")),
+            anchor: Some(forge::model::Anchor {
+                path: path.into(),
+                old_path: None,
+                position: Some(Position {
+                    line: LineRef {
+                        side: forge::model::Side::New,
+                        line,
+                    },
+                    start: None,
+                    commit: None,
+                }),
+                original: None,
+            }),
+            resolution: Resolution::Unresolved,
+            outdated: false,
+            comments: Vec::new(),
+        }
+    }
+
+    fn at(thread: usize, file: u32, line: Option<u32>) -> Placement {
+        let file = FileIx(file);
+        Placement {
+            thread,
+            anchor: match line {
+                Some(line) => Anchor::Line {
+                    file,
+                    side: Side::New,
+                    line: line - 1,
+                },
+                None => Anchor::FileTop { file },
+            },
+            first_line: None,
+            outdated_group: line.is_none(),
+        }
+    }
+
+    #[test]
+    fn threads_are_listed_in_diff_order() {
+        let mut resolved = thread("b.rs", 1);
+        resolved.resolution = Resolution::Resolved { by: None };
+        // As the forge lists them: newest first, across files.
+        let threads = [
+            thread("b.rs", 40),
+            thread("gone.rs", 9),
+            thread("a.rs", 12),
+            resolved,
+            thread("b.rs", 3),
+            thread("a.rs", 7),
+            thread("b.rs", 20),
+            thread("also-gone.rs", 2),
+        ];
+        // b.rs comes before a.rs in the diff; the b.rs line 20 thread is
+        // outdated, at the top of its file.
+        let placements = [
+            at(0, 0, Some(40)),
+            at(2, 1, Some(12)),
+            at(3, 0, Some(1)),
+            at(4, 0, Some(3)),
+            at(5, 1, Some(7)),
+            at(6, 0, None),
+        ];
+        assert_eq!(diff_order(&threads, &placements), [6, 4, 0, 5, 2, 7, 1]);
+    }
 }
