@@ -2,7 +2,8 @@
 //! split or beside the CI log, closing a tab ends its program, keys a
 //! program uses reach it, the theme follows, a restored layout holds a
 //! placeholder, and "Open on machine" makes the worktree first, then starts
-//! Claude without the pull request's agent config unless the user trusts it.
+//! Claude without the pull request's agent config unless the user trusts it,
+//! and Cancel stops it while a step runs.
 //!
 //! The programs started here are local `cmd` sessions (`sh` off Windows);
 //! nothing connects to another machine (a fixtures run lists invented ones).
@@ -10,16 +11,19 @@
 use std::time::Duration;
 
 use app::agent::{ConfigCheck, SAFE_CLAUDE_FLAGS};
+use app::checklist::StepState;
 use app::machines::{self, Machine, MachineEntry};
 use app::model::ForgeKind;
 use app::panels::PanelKind;
 use app::session::{ForgeState, ForgeStatus, OpenMode};
 use app::terminal_panel::{RunState, TerminalPanel};
 use app::terminals::{TerminalSpec, Terminals, Where, WorktreeState};
+use app::worktrees::Step;
 use gpui::{Entity, SharedString, TestAppContext};
 use gpui_kit::component::dock::{DockPlacement, PanelId};
 use term::ExitState;
 
+use crate::agent_review::stuck_job;
 use crate::harness::{Options, Scratch, ShellWindow, StartLayout, open_shell};
 
 fn terminals(shell: &mut ShellWindow) -> Entity<Terminals> {
@@ -317,6 +321,82 @@ fn open_on_machine_makes_the_worktree_then_starts_the_command(cx: &mut TestAppCo
     );
     assert_eq!(spec.cwd.as_deref(), Some(info.path.as_str()));
     assert_absolute_programs(&spec);
+    close_terminals(&mut shell);
+}
+
+/// Cancel in the tab, as "Review with agent" has: the step under way
+/// stops, nothing starts and the tab says so; Retry then opens it.
+#[gpui::test]
+fn cancel_stops_open_on_machine_and_starts_nothing(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("open-on-cancel");
+    let claude = fake_claude(&scratch);
+    let mut shell = open_shell(cx, Options::default());
+    shell.show(41, PanelKind::Conversation, OpenMode::Permanent);
+    let key = shell.key(41);
+    let terminals = terminals(&mut shell);
+    let root = scratch.join("worktrees");
+    shell.update(|_, cx| terminals.update(cx, |t, _| t.set_fixture_root(root.clone())));
+    let (alive, dropped) = std::sync::mpsc::channel();
+    shell.update(|_, cx| terminals.update(cx, |t, _| t.queue_job(stuck_job(alive))));
+    let machine = this_pc(&claude);
+    shell.update(|_, cx| {
+        terminals.update(cx, |t, cx| {
+            t.open_on(key.clone(), machine, Where::Split, cx)
+        });
+    });
+    let panel = terminal_panels(&mut shell)[0].1.clone();
+    shell.settle_until("the fetch", |cx| {
+        panel
+            .read(cx)
+            .checklist()
+            .is_some_and(|list| list.steps()[0] == (Step::Fetch, StepState::Running))
+    });
+    assert!(!shell.drawn("launch-canceling"));
+    shell.click_element(SharedString::from("launch-cancel"));
+    shell.settle_until("the job to be dropped", |_| {
+        matches!(
+            dropped.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        )
+    });
+    shell.settle_until("the cancel to end", |cx| {
+        panel
+            .read(cx)
+            .checklist()
+            .is_some_and(|list| !list.canceling())
+    });
+    let steps = shell.update(|_, cx| {
+        panel
+            .read(cx)
+            .checklist()
+            .map(|list| list.steps().to_vec())
+            .unwrap_or_default()
+    });
+    assert!(
+        matches!(&steps[0], (Step::Fetch, StepState::Failed(text)) if text.contains("You canceled")),
+        "{steps:?}"
+    );
+    assert!(
+        shell.element("launch-cancel").is_none(),
+        "nothing to cancel"
+    );
+    assert!(programs(&mut shell).is_empty(), "nothing started");
+    assert!(matches!(
+        shell.update(|_, cx| terminals.read(cx).worktree(&key).cloned()),
+        Some(WorktreeState::Failed { .. })
+    ));
+
+    // Retry opens it in the same tab, and the command starts.
+    shell.click_element("launch-retry");
+    shell.settle_until("the command to start", |cx| {
+        panel.read(cx).checklist().is_none()
+    });
+    assert_eq!(terminal_panels(&mut shell).len(), 1, "the same tab");
+    assert!(
+        shell
+            .update(|_, cx| panel.read(cx).spec().cwd.clone())
+            .is_some_and(|cwd| cwd.ends_with("pr-41"))
+    );
     close_terminals(&mut shell);
 }
 

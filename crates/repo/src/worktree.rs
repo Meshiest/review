@@ -183,6 +183,19 @@ pub fn remove_worktree(store: &Store, path: &Path, mode: RemoveMode) -> Result<(
     Ok(())
 }
 
+/// Deletes a ref of the store, such as a fetched pull request head. A ref
+/// that is not there is no error.
+///
+/// # Errors
+/// If git fails.
+pub fn delete_ref(store: &Store, name: &str) -> Result<()> {
+    check_ref(name)?;
+    GitCommand::new(&control_dir(store), TIMEOUT)
+        .args(["update-ref", "-d", "--", name])
+        .run_checked()?;
+    Ok(())
+}
+
 /// The store's worktrees, its own entry first.
 ///
 /// # Errors
@@ -514,7 +527,8 @@ impl RemoteRepo {
         Ok(())
     }
 
-    /// Deletes a ref, such as a fetched pull request head.
+    /// Deletes a ref, such as a fetched pull request head. A ref that is
+    /// not there is no error.
     ///
     /// # Errors
     /// If git fails.

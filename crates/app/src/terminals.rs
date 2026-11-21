@@ -1015,7 +1015,7 @@ impl Terminals {
             machine: machine.name.clone(),
             checklist: Checklist::plan(StepsFor::Command, !machine.is_local()),
             retry,
-            cancel: None,
+            cancel: Some(Self::cancel_for(&key)),
         };
         self.open_launch_tab(&key, tab, at, cx);
         let job = self.worktree_job(&key, &machine, cx);
@@ -1181,7 +1181,7 @@ impl Terminals {
             }
             let removal = this.update(cx, |this, cx| {
                 claude_review::forget(review.as_ref(), cx);
-                this.remove_canceled(&task_key, &machine, review.as_ref())
+                this.remove_canceled(&task_key, &machine, review.as_ref(), cx)
             });
             let removed = match removal {
                 Ok(Some(removal)) => removal
@@ -1197,10 +1197,22 @@ impl Terminals {
         self.jobs.insert(key, task);
     }
 
+    /// What a launch tab's "Cancel" does: [`Self::cancel_job`] on `key`.
+    #[must_use]
+    pub fn cancel_for(key: &PrKey) -> Retry {
+        let key = key.clone();
+        Rc::new(move |_, cx| {
+            if let Some(terminals) = Terminals::global(cx) {
+                terminals.update(cx, |terminals, cx| terminals.cancel_job(&key, cx));
+            }
+        })
+    }
+
     /// "Cancel" in `key`'s launch tab while its job runs: the step under
     /// way stops (its git or `ssh` is killed), nothing starts, and once the
-    /// job has ended the worktree it made or half made is removed; the tab
-    /// then says what happened, and "Review with agent" starts over.
+    /// job has ended the worktree it made or half made is removed, with the
+    /// refs its fetch made; the tab then says what happened, and its launch
+    /// starts over.
     pub fn cancel_job(&mut self, key: &PrKey, cx: &mut Context<Self>) {
         if !matches!(self.worktrees.get(key), Some(WorktreeState::Working { .. })) {
             return;
@@ -1213,28 +1225,49 @@ impl Terminals {
         cx.notify();
     }
 
-    /// Removes a canceled review's worktree off the main thread, as "Clean
-    /// up" does; `None` when there is nothing to remove (another launch,
-    /// or a fixtures run's plain folder).
+    /// Removes a canceled launch's worktree off the main thread, as "Clean
+    /// up" does: from the review's workspace directory, or for "Open on
+    /// machine" from the repository the app owns there. `None` when there is
+    /// nothing to remove (a fixtures run's plain folder).
     fn remove_canceled(
         &self,
         key: &PrKey,
         machine: &Machine,
         review: Option<&ReviewLaunch>,
+        cx: &App,
     ) -> Option<futures::channel::oneshot::Receiver<Result<Option<String>, String>>> {
-        let review = review.filter(|_| !self.fixtures)?;
-        let (machine, dir, number) = (
-            machine.clone(),
-            review.workspace.path.trim().to_owned(),
-            key.number.0,
-        );
+        if self.fixtures {
+            return None;
+        }
+        let (dir, diff_dir) = match review {
+            Some(review) => (
+                review.workspace.path.trim().to_owned(),
+                review.diff_dir.clone(),
+            ),
+            None => {
+                let objects = &Session::global(cx).read(cx).services()?.objects;
+                // Where [`worktrees::ensure_local`] and
+                // [`worktrees::ensure_remote`] put it.
+                let dir = if machine.is_local() {
+                    objects
+                        .app_owned_dir(&key.repo)
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    machines::scratch_clone(&key.repo)
+                };
+                (dir, Some(objects.diff_dir(&key.repo)))
+            }
+        };
+        let (machine, number) = (machine.clone(), key.number.0);
         let (tx, rx) = futures::channel::oneshot::channel();
         // A thread that does not start drops the sender, which the receiver
         // reports.
         let _ = thread::Builder::new()
             .name(format!("worktree-cancel-{number}"))
             .spawn(move || {
-                let _ = tx.send(worktrees::remove_canceled(&machine, &dir, number));
+                let removed = worktrees::remove_canceled(&machine, &dir, number, diff_dir);
+                let _ = tx.send(removed);
             });
         Some(rx)
     }
@@ -2072,6 +2105,8 @@ mod tests {
                 machine: Machine::this_pc(None),
                 repo: "~/src/r".into(),
                 path: "/home/u/src/r/.claude/worktrees/pr-4".into(),
+                number: 4,
+                diff_dir: None,
             },
         }
     }

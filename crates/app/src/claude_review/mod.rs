@@ -68,6 +68,9 @@ pub struct ReviewLaunch {
     pub mcp: Option<McpLaunch>,
     /// The app's own folders on this PC, as deny rule paths (`~/.../**`).
     pub app_dirs: Vec<String>,
+    /// Where the diff view reads the pull request (see
+    /// [`ReviewWorktree::diff_dir`]); `None` in a fixtures run.
+    pub diff_dir: Option<PathBuf>,
 }
 
 /// Where a launch's MCP config file goes: never the worktree, which may sit
@@ -505,6 +508,8 @@ fn claude_terminal(
                 machine: machine.clone(),
                 repo: workspace.path.trim().to_owned(),
                 path: worktree.clone(),
+                number: key.number.0,
+                diff_dir: review.diff_dir.clone(),
             },
         }),
         ..TerminalSpec::shell_on(machine)
@@ -844,14 +849,6 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
         let (key, workspace) = (key.clone(), workspace.clone());
         Rc::new(move |_, cx| launch(&key, workspace.clone(), cx))
     };
-    let cancel: Retry = {
-        let key = key.clone();
-        Rc::new(move |_, cx| {
-            if let Some(terminals) = Terminals::global(cx) {
-                terminals.update(cx, |terminals, cx| terminals.cancel_job(&key, cx));
-            }
-        })
-    };
     let remote = workspace.machine != crate::machines::LOCAL_HOST;
     terminals.update(cx, |terminals, cx| {
         let tab = LaunchTab {
@@ -859,7 +856,7 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
             machine: machine_name.clone(),
             checklist: Checklist::plan(StepsFor::Review, remote),
             retry,
-            cancel: Some(cancel),
+            cancel: Some(Terminals::cancel_for(key)),
         };
         terminals.open_launch_tab(key, tab, Where::Split, cx);
     });
@@ -881,10 +878,9 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
         } else {
             None
         };
-        let data_dir = Session::global(cx)
-            .read(cx)
-            .services()
-            .map(|services| services.config.data_dir());
+        let services = Session::global(cx).read(cx).services();
+        let data_dir = services.map(|services| services.config.data_dir());
+        let diff_dir = services.map(|services| services.objects.diff_dir(&key.repo));
         Ok((
             context,
             ReviewLaunch {
@@ -893,6 +889,7 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
                 url,
                 mcp,
                 app_dirs: app_dirs(data_dir.as_deref()),
+                diff_dir,
             },
         ))
     });
@@ -1120,6 +1117,7 @@ mod tests {
                 },
             }),
             app_dirs: vec!["~/.local/share/review/**".into()],
+            diff_dir: None,
         }
     }
 

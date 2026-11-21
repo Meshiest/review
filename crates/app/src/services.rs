@@ -144,10 +144,7 @@ impl ObjectStores {
             .config
             .repo(repo)
             .is_some_and(|entry| entry.clone.is_some())
-            || {
-                let (dir, name) = bare_location(&self.root, repo);
-                dir.join(format!("{name}.git")).join("HEAD").is_file()
-            };
+            || self.app_owned_dir(repo).join("HEAD").is_file();
         if exists {
             let _ = self.resolve(repo);
         }
@@ -192,6 +189,24 @@ impl ObjectStores {
         let (dir, name) = bare_location(&self.root, repo);
         repo::Store::open_or_create_bare(&dir, &name)
             .map_err(|error| format!("object store for {}: {error}", repo.path()))
+    }
+
+    /// Where [`Self::app_owned`] keeps `repo`, made yet or not.
+    #[must_use]
+    pub fn app_owned_dir(&self, repo: &RepoRef) -> PathBuf {
+        let (dir, name) = bare_location(&self.root, repo);
+        dir.join(format!("{name}.git"))
+    }
+
+    /// The repository [`Self::resolve`] reads `repo` from, made yet or not:
+    /// its registered clone, or the app-owned one. Its `refs/review/*` refs
+    /// are the diff view's.
+    #[must_use]
+    pub fn diff_dir(&self, repo: &RepoRef) -> PathBuf {
+        self.config
+            .repo(repo)
+            .and_then(|entry| entry.clone.clone())
+            .unwrap_or_else(|| self.app_owned_dir(repo))
     }
 }
 

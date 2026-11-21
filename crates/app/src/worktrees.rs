@@ -842,11 +842,61 @@ pub fn remove_remote(
         .repo
         .remove_worktree(&path, RemoveMode::Discard)
         .map_err(err)?;
-    clone.repo.delete_ref(&pr_head_ref(number)).map_err(err)
+    delete_refs_remote(&clone.repo, number)
 }
 
-/// A worktree "Review with agent" made and the repository it was added
-/// to, on its machine: what the finished review's "Clean up" removes.
+/// The refs a fetch for pull request `number` makes in a repository: its
+/// head, and on this PC its base branch too (over SSH only the head is
+/// fetched). All under `refs/review/`, never a branch of the user's.
+fn fetched_refs(number: u64, local: bool) -> Vec<String> {
+    let mut refs = vec![pr_head_ref(number)];
+    if local {
+        refs.push(repo::pr_base_ref(number));
+    }
+    refs
+}
+
+/// Deletes the refs a fetch made for pull request `number` in `store`;
+/// those not there are skipped.
+///
+/// # Errors
+/// If git fails.
+fn delete_refs_local(store: &repo::Store, number: u64) -> Result<(), String> {
+    fetched_refs(number, true)
+        .iter()
+        .try_for_each(|name| repo::delete_ref(store, name).map_err(|e| e.to_string()))
+}
+
+/// [`delete_refs_local`] in `repo`, over SSH.
+///
+/// # Errors
+/// Git and `ssh` failures.
+fn delete_refs_remote(repo: &RemoteRepo, number: u64) -> Result<(), String> {
+    fetched_refs(number, false)
+        .iter()
+        .try_for_each(|name| repo.delete_ref(name).map_err(|e| e.to_string()))
+}
+
+/// Whether the repository at `dir` on this PC shares its refs with the one
+/// at `other`: the same repository however each is spelled, or a worktree
+/// of it. Also when git cannot tell, unless `other` is not there at all.
+fn shares_refs(dir: &Path, other: &Path) -> bool {
+    let common = |path: &Path| {
+        let common = repo::common_dir(path).ok()?;
+        Some(std::fs::canonicalize(&common).unwrap_or(common))
+    };
+    let Some(ours) = common(dir) else {
+        return true;
+    };
+    match common(other) {
+        Some(theirs) => ours == theirs,
+        None => other.exists(),
+    }
+}
+
+/// A worktree a launch made and the repository it was added to, on its
+/// machine: what the finished review's "Clean up" and a canceled launch
+/// remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewWorktree {
     pub machine: Machine,
@@ -854,12 +904,52 @@ pub struct ReviewWorktree {
     pub repo: String,
     /// The worktree's absolute path there.
     pub path: String,
+    /// The pull request it holds, whose fetched refs go with it.
+    pub number: u64,
+    /// This PC's repository the diff view reads the pull request from
+    /// ([`crate::services::ObjectStores::diff_dir`]): its refs stay when the
+    /// worktree's repository is that one. `None` keeps them in every
+    /// repository on this PC.
+    pub diff_dir: Option<PathBuf>,
 }
 
-/// After a canceled "Review with agent": removes pull request `number`'s
-/// worktree from the clone at `dir` on `machine`, made or half made, when
-/// git has it registered, as [`remove_review_worktree`] does. Its path when
-/// it was removed; `None` when there was none.
+impl ReviewWorktree {
+    /// Deletes the refs the launch's fetch made in the repository, unless
+    /// they are the diff view's. A failure leaves them, which only keeps
+    /// their commits from git's garbage collection.
+    fn delete_refs(&self) {
+        let deleted = match &self.machine.place {
+            Place::Local => {
+                let dir = expand_home(&self.repo);
+                let ours = self
+                    .diff_dir
+                    .as_deref()
+                    .is_some_and(|diff| !shares_refs(&dir, diff));
+                if !ours {
+                    return;
+                }
+                repo::Store::open(&dir)
+                    .map_err(|e| e.to_string())
+                    .and_then(|store| delete_refs_local(&store, self.number))
+            }
+            Place::Ssh(host) => {
+                delete_refs_remote(&RemoteRepo::new(host.clone(), &self.repo), self.number)
+            }
+        };
+        if let Err(error) = deleted {
+            eprintln!(
+                "review: the refs of pull request {} stay in {}: {error}",
+                self.number, self.repo
+            );
+        }
+    }
+}
+
+/// After a canceled launch: removes pull request `number`'s worktree from
+/// the repository at `dir` on `machine`, made or half made, when git has it
+/// registered, as [`remove_review_worktree`] does, and the refs the fetch
+/// made there (see [`ReviewWorktree::diff_dir`]). Its path when it was
+/// removed; `None` when there was none.
 ///
 /// # Errors
 /// Why it stays registered, with its path; git and `ssh` failures.
@@ -867,6 +957,7 @@ pub fn remove_canceled(
     machine: &Machine,
     dir: &str,
     number: u64,
+    diff_dir: Option<PathBuf>,
 ) -> Result<Option<String>, String> {
     let (list, path) = match &machine.place {
         Place::Local => {
@@ -890,22 +981,27 @@ pub fn remove_canceled(
             (list, path)
         }
     };
-    if !list.iter().any(|entry| entry.is_at(&path)) {
-        return Ok(None);
-    }
     let worktree = ReviewWorktree {
         machine: machine.clone(),
         repo: dir.to_owned(),
         path: path.clone(),
+        number,
+        diff_dir,
     };
+    if !list.iter().any(|entry| entry.is_at(&path)) {
+        // The fetch may have run before the cancel.
+        worktree.delete_refs();
+        return Ok(None);
+    }
     match remove_review_worktree(&worktree) {
         Ok(()) => Ok(Some(path)),
         Err(error) => Err(format!("{path}: {error}")),
     }
 }
 
-/// Removes `worktree` from its repository unless it has changes: git
-/// refuses a worktree with modified or untracked files, which then stays.
+/// Removes `worktree` from its repository unless it has changes (git
+/// refuses a worktree with modified or untracked files, which then stays),
+/// then the refs its fetch made.
 ///
 /// # Errors
 /// Git's refusal, and git and `ssh` failures.
@@ -915,12 +1011,14 @@ pub fn remove_review_worktree(worktree: &ReviewWorktree) -> Result<(), String> {
             let dir = expand_home(&worktree.repo);
             let store = repo::Store::open(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             repo::remove_worktree(&store, Path::new(&worktree.path), RemoveMode::Clean)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
         }
         Place::Ssh(host) => RemoteRepo::new(host.clone(), &worktree.repo)
             .remove_worktree(&worktree.path, RemoveMode::Clean)
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string())?,
     }
+    worktree.delete_refs();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1157,7 +1255,8 @@ mod tests {
 
     /// "Clean up" on a real worktree with a space and a quote in its path:
     /// kept, with git's refusal, while it has an untracked file; removed
-    /// once it has none, the clone left as it was.
+    /// once it has none, with the refs its fetch made, the clone otherwise
+    /// left as it was.
     #[test]
     fn a_review_worktree_is_removed_only_when_clean() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1192,10 +1291,32 @@ mod tests {
         let path = clone.join(".claude/worktrees/pr-'7 x");
         let path_text = path.to_string_lossy().into_owned();
         assert!(git(&["worktree", "add", "-q", "--detach", &path_text]).is_some());
+        // What a fetch makes, another pull request's ref, and branches of
+        // the user's named like them.
+        let fetch = || {
+            for name in ["refs/review/pr/7", "refs/review/base/7"] {
+                assert!(git(&["update-ref", name, "HEAD"]).is_some());
+            }
+        };
+        let has = |name: &str| git(&["rev-parse", "--verify", "--quiet", name]).is_some();
+        let fetched = || has("refs/review/pr/7") || has("refs/review/base/7");
+        fetch();
+        let others = [
+            "refs/review/pr/8",
+            "refs/heads/review/pr/7",
+            "refs/heads/pr-7",
+        ];
+        for name in others {
+            assert!(git(&["update-ref", name, "HEAD"]).is_some());
+        }
+        let others_kept = || others.iter().all(|name| has(name));
+        let elsewhere = dir.join("diff store");
         let worktree = ReviewWorktree {
             machine: Machine::this_pc(None),
             repo: clone.to_string_lossy().into_owned(),
             path: path_text,
+            number: 7,
+            diff_dir: Some(elsewhere.clone()),
         };
 
         std::fs::write(path.join("notes.txt"), "mine").unwrap();
@@ -1205,29 +1326,69 @@ mod tests {
             "{error}"
         );
         assert!(path.join("notes.txt").is_file(), "kept with its changes");
+        assert!(fetched(), "and its refs");
 
         std::fs::remove_file(path.join("notes.txt")).unwrap();
         remove_review_worktree(&worktree).unwrap();
         assert!(!path.exists());
         assert!(clone.join("a.txt").is_file());
+        assert!(!fetched(), "its refs went with it");
+        assert!(others_kept());
+        let store = repo::Store::open(&clone).unwrap();
+        assert_eq!(delete_refs_local(&store, 7), Ok(()), "already gone");
 
         // After a canceled launch: pr-7's worktree, while git lists it.
         let this_pc = Machine::this_pc(None);
         let clone_text = clone.to_string_lossy().into_owned();
-        assert_eq!(remove_canceled(&this_pc, &clone_text, 7), Ok(None));
+        let cancel = |dir: &str| remove_canceled(&this_pc, dir, 7, Some(elsewhere.clone()));
+        fetch();
+        assert_eq!(cancel(&clone_text), Ok(None));
+        assert!(!fetched(), "a fetch before the cancel");
         let missing = dir.join("no clone").to_string_lossy().into_owned();
-        assert_eq!(remove_canceled(&this_pc, &missing, 7), Ok(None));
+        assert_eq!(cancel(&missing), Ok(None));
         let pr7 = clone.join(".claude").join("worktrees").join("pr-7");
         let pr7_text = pr7.to_string_lossy().into_owned();
+        fetch();
         assert!(git(&["worktree", "add", "-q", "--detach", &pr7_text]).is_some());
         std::fs::write(pr7.join("half.txt"), "x").unwrap();
-        let error = remove_canceled(&this_pc, &clone_text, 7).unwrap_err();
+        let error = cancel(&clone_text).unwrap_err();
         assert!(error.starts_with(&pr7_text), "{error}");
         assert!(pr7.is_dir(), "kept with its changes");
+        assert!(fetched(), "and its refs");
         std::fs::remove_file(pr7.join("half.txt")).unwrap();
-        let removed = remove_canceled(&this_pc, &clone_text, 7).unwrap();
+        let removed = cancel(&clone_text).unwrap();
         assert_eq!(removed, Some(pr7_text));
         assert!(!pr7.exists());
+        assert!(!fetched());
+        assert!(others_kept());
+
+        // The diff view's repository keeps them, however it is spelled.
+        fetch();
+        for diff_dir in [None, Some(clone.clone()), Some(clone.join("."))] {
+            assert_eq!(
+                remove_canceled(&this_pc, &clone_text, 7, diff_dir),
+                Ok(None)
+            );
+            assert!(has("refs/review/pr/7") && has("refs/review/base/7"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fetch here makes the pull request's head and base refs, over SSH
+    /// only its head: those are what a removal deletes there.
+    #[test]
+    fn only_the_refs_a_fetch_made_are_deleted() {
+        assert_eq!(
+            fetched_refs(7, true),
+            [pr_head_ref(7), repo::pr_base_ref(7)]
+        );
+        assert_eq!(fetched_refs(7, false), [pr_head_ref(7)]);
+        for local in [true, false] {
+            assert!(
+                fetched_refs(12, local)
+                    .iter()
+                    .all(|name| name.starts_with("refs/review/") && name.ends_with("/12"))
+            );
+        }
     }
 }

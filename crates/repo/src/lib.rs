@@ -31,5 +31,5 @@ pub use store::{Store, StoreKind, pr_base_ref, pr_head_ref};
 pub use suggest::{LineEdit, PushTarget};
 pub use worktree::{
     RemoteRepo, RemoveMode, SshHost, Worktree, add_worktree, checkout_detached, clone_repo,
-    common_dir, has_changes, list_worktrees, parse_worktree_list, remove_worktree,
+    common_dir, delete_ref, has_changes, list_worktrees, parse_worktree_list, remove_worktree,
 };

@@ -1261,7 +1261,7 @@ fn a_worktree_with_changes_stays_and_the_bar_says_where(cx: &mut TestAppContext)
 
 /// A worktree job stuck in its fetch until it is canceled, as a real one
 /// is when its git is killed; `alive` disconnects once the job is dropped.
-fn stuck_job(alive: std::sync::mpsc::Sender<()>) -> WorktreeJob {
+pub(crate) fn stuck_job(alive: std::sync::mpsc::Sender<()>) -> WorktreeJob {
     Box::new(move |progress: app::worktrees::Progress<'_>| {
         let _alive = alive;
         progress(Step::Fetch);
