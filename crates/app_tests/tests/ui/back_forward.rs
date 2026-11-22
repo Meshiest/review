@@ -4,7 +4,7 @@
 
 use app::panels::PanelKind;
 use forge::model::Thread;
-use gpui::{Modifiers, MouseButton, NavigationDirection};
+use gpui::{MouseButton, NavigationDirection};
 use gpui_kit::component::dock::PanelId;
 
 use crate::conversation::{code_ready, conversation, open, reveal, threads};
@@ -45,11 +45,7 @@ fn diff_scrolled(shell: &mut ShellWindow) -> f64 {
 
 fn press_navigate(shell: &mut ShellWindow, direction: NavigationDirection) {
     let at = shell.bounds_of("diff-body").center();
-    let button = MouseButton::Navigate(direction);
-    shell.cx.simulate_mouse_move(at, None, Modifiers::none());
-    shell.cx.simulate_mouse_down(at, button, Modifiers::none());
-    shell.cx.simulate_mouse_up(at, button, Modifiers::none());
-    shell.settle();
+    shell.click_button_at(at, MouseButton::Navigate(direction));
 }
 
 #[gpui::test]
@@ -96,11 +92,7 @@ fn the_mouse_back_and_forward_buttons_go_back_and_forward(cx: &mut gpui::TestApp
     assert!(shell.is_shown(conversation), "the back button goes back");
 
     let at = shell.bounds_of("conversation-body").center();
-    let button = MouseButton::Navigate(NavigationDirection::Forward);
-    shell.cx.simulate_mouse_move(at, None, Modifiers::none());
-    shell.cx.simulate_mouse_down(at, button, Modifiers::none());
-    shell.cx.simulate_mouse_up(at, button, Modifiers::none());
-    shell.settle();
+    shell.click_button_at(at, MouseButton::Navigate(NavigationDirection::Forward));
     assert!(shell.is_shown(diff), "the forward button goes forward");
 }
 

@@ -42,13 +42,19 @@ The harness (`tests/ui/harness.rs`):
   theme, a store file (drafts stay in memory without one), the synthetic diff
   size and a pull request to open. Toasts are dropped, never shown.
 - `ShellWindow`: `keys("] f")`, `type_text`, `click_at`, `click(selector)` for
-  an element with a `debug_selector`, `hover(selector)` to rest the mouse on
+  an element with a `debug_selector`, `click_button_at` for a right, middle
+  or back/forward click, `hover(selector)` to rest the mouse on
   one until its tooltip shows, `click_element(id)` for the
   gpui-component buttons, checkboxes and tabs that register themselves
   (`element(id)` reads their checked state and bounds), `settle()` to run
   every task, `advance(duration)` to fire debounces, `settle_until(what, f)`
   for work on threads outside gpui (store, forge hub, highlighter), and
-  getters for the session, dock, panels, writing and diff view.
+  getters for the session, dock, panels, writing and diff view. A click,
+  drag or scroll reaches the frame its position was read from: its events
+  go in with no task run between them, so an answer from another thread
+  cannot move the target between the press and the release. Press with
+  these helpers, not gpui's `simulate_mouse_*`, which settle after every
+  event.
 - `Scratch`: a directory under `.scratch/app-tests/`, removed on drop. Every
   file a test writes goes there, never in the user's config or data dir.
 - `fake_services` and `go_live`: the session on `Services` over a real
