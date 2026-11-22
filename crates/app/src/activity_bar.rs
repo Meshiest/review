@@ -1,8 +1,8 @@
 //! The activity bar: a strip down the window's left edge, outside the dock,
 //! that picks what the sidebar shows (Merges: the inbox and the focused
 //! pull request; Remotes: the workspaces and the machines) and opens the
-//! settings from its foot. The picked view has an accent edge; a click on it
-//! hides or shows the sidebar, as Ctrl+B does.
+//! settings from its foot. The picked view has an accent edge while the
+//! sidebar is open; a click on it hides or shows the sidebar, as Ctrl+B does.
 
 use gpui::{
     Action, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement,
@@ -58,10 +58,12 @@ impl View {
     }
 }
 
-/// What the bar draws: the view shown, and how many inbox pull requests
+/// What the bar draws: the view shown, whether the sidebar is open (the
+/// accent edge marks the view only then), and how many inbox pull requests
 /// wait on the user's review (Merges' badge, none at 0).
 pub struct Bar {
     pub view: View,
+    pub open: bool,
     pub awaiting: usize,
 }
 
@@ -97,7 +99,7 @@ impl Bar {
             button(
                 view.selector(),
                 view.icon(),
-                view == self.view,
+                self.open && view == self.view,
                 view.name(),
                 view.action(),
                 cx.listener(move |this, _, window, cx| this.show_view(view, window, cx)),

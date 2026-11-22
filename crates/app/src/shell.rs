@@ -1811,6 +1811,7 @@ impl Render for Shell {
             .children(empty);
         let bar = activity_bar::Bar {
             view: self.view,
+            open: self.is_sidebar_open(cx),
             awaiting: self.session.read(cx).awaiting_review(),
         }
         .render(cx);
