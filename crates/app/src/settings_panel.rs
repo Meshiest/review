@@ -1200,14 +1200,23 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// Takes repository `repo` of row `ix` off its list, for its next save.
+    /// Takes repository `repo` of row `ix` off its list, and off the saved
+    /// workspace's at once when it lists it; the row's other edits wait for
+    /// its Save.
     pub fn forget_repo(&mut self, ix: usize, repo: usize, cx: &mut Context<Self>) {
-        if let Some(row) = self.workspace_rows.get_mut(ix)
-            && repo < row.repos.len()
-        {
-            row.repos.remove(repo);
-            cx.notify();
+        let Some(row) = self.workspace_rows.get_mut(ix) else {
+            return;
+        };
+        if repo >= row.repos.len() {
+            return;
         }
+        let gone = row.repos.remove(repo);
+        if let Some(id) = row.id
+            && let Some(workspaces) = Workspaces::global(cx)
+        {
+            workspaces.update(cx, |workspaces, cx| workspaces.forget(id, &gone, cx));
+        }
+        cx.notify();
     }
 
     /// The line under row `ix`'s directory about cloning into it, for tests.
@@ -1956,8 +1965,8 @@ impl SettingsPanel {
                     "",
                     div().tiny(t).text_color(c.text_muted).child(
                         "Used for these repositories; picking this workspace for another \
-                         repository adds it. owner/name is that repository on any forge, \
-                         host/owner/name on that forge only.",
+                         repository adds it, and \u{d7} forgets one at once. owner/name is \
+                         that repository on any forge, host/owner/name on that forge only.",
                     ),
                 ))
                 .child(Self::workspace_field(t, "Machine", machine))

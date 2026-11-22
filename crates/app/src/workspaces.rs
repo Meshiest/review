@@ -19,7 +19,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
 use crate::appearance::{self, Appearance};
 use crate::claude_review::command::{self, check_template};
-use crate::config::{self, WorkspaceEntry, repo_matches, repo_pattern};
+use crate::config::{self, WorkspaceEntry, pinned_repo, repo_matches, repo_pattern};
 use crate::machines::{self, LOCAL_HOST};
 use crate::model::RepoRef;
 use crate::settings::WorkspaceSettings;
@@ -361,6 +361,27 @@ impl Workspaces {
         self.write(cx);
     }
 
+    /// Takes `repo`, as workspace `id` lists it, off its list in the config
+    /// at once, and drops the default it was for that repository. One it
+    /// does not list changes nothing.
+    pub fn forget(&mut self, id: WorkspaceId, repo: &str, cx: &mut Context<Self>) {
+        let Some(stored) = self.wanted.iter_mut().find(|stored| stored.id == id) else {
+            return;
+        };
+        let gone = repo.trim().trim_matches('/');
+        let before = stored.entry.repos.len();
+        stored
+            .entry
+            .repos
+            .retain(|listed| !listed.trim().trim_matches('/').eq_ignore_ascii_case(gone));
+        if stored.entry.repos.len() == before {
+            return;
+        }
+        let entry = stored.entry.clone();
+        change_defaults(cx, |defaults| forget_default(defaults, &entry, gone));
+        self.write(cx);
+    }
+
     /// Makes workspace `id` the one `repo` uses: its default in the
     /// settings, and listed in the workspace when it was not, which is
     /// saved in the config.
@@ -503,6 +524,30 @@ pub fn remember(entry: &mut WorkspaceEntry, repo: &RepoRef) -> bool {
 pub fn set_default(defaults: &mut BTreeMap<String, String>, repo: &RepoRef, name: String) {
     defaults.retain(|pattern, _| !repo_matches(pattern, repo));
     defaults.insert(repo_pattern(repo), name);
+}
+
+/// Drops the defaults in `defaults` that name `entry` for a repository
+/// `gone` named and none of its remaining repositories does.
+pub fn forget_default(defaults: &mut BTreeMap<String, String>, entry: &WorkspaceEntry, gone: &str) {
+    defaults.retain(|key, name| {
+        !name.eq_ignore_ascii_case(&entry.name)
+            || !names_key(gone, key)
+            || entry.repos.iter().any(|repo| names_key(repo, key))
+    });
+}
+
+/// Whether workspace repository `pattern` names the repository a defaults
+/// `key` is for: a `host/owner/name` key as [`repo_matches`] reads it, an
+/// older `owner/name` one by its path on any forge.
+fn names_key(pattern: &str, key: &str) -> bool {
+    if let Some(repo) = pinned_repo(key) {
+        return repo_matches(pattern, &repo);
+    }
+    let path = pinned_repo(pattern).map_or_else(
+        || pattern.trim().trim_matches('/').to_owned(),
+        |repo| repo.path(),
+    );
+    path.eq_ignore_ascii_case(key.trim().trim_matches('/'))
 }
 
 /// An older config's `preferred` workspaces as `defaults`: each the
@@ -858,6 +903,41 @@ mod tests {
             defaults(&[("gitlab.com/group/sub/live-mcp", "fandom"), ("o/n", "kept")]).defaults,
             "one key per repository"
         );
+    }
+
+    #[test]
+    fn forgetting_a_repository_drops_only_its_default_for_that_workspace() {
+        let fandom = WorkspaceEntry {
+            name: "fandom".into(),
+            repos: vec!["gitlab.com/g/flabs".into()],
+            ..entry("", "local", "/x")
+        };
+        let mut map = defaults(&[
+            ("github.com/octo/live-mcp", "Fandom"),
+            ("octo/live-mcp", "fandom"),
+            ("gitlab.com/g/flabs", "fandom"),
+            ("github.com/o/r", "other"),
+        ])
+        .defaults;
+        let mut elsewhere = map.clone();
+        forget_default(&mut map, &fandom, "octo/live-mcp");
+        assert_eq!(
+            map,
+            defaults(&[
+                ("gitlab.com/g/flabs", "fandom"),
+                ("github.com/o/r", "other")
+            ])
+            .defaults
+        );
+        forget_default(&mut elsewhere, &fandom, "github.com/o/r");
+        assert_eq!(elsewhere.len(), 4, "another workspace's default stays");
+        let still = WorkspaceEntry {
+            repos: vec!["github.com/octo/live-mcp".into()],
+            ..fandom
+        };
+        let mut map = defaults(&[("github.com/octo/live-mcp", "fandom")]).defaults;
+        forget_default(&mut map, &still, "octo/live-mcp");
+        assert_eq!(map.len(), 1, "still listed another way");
     }
 
     #[test]
