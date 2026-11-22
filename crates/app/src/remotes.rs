@@ -300,7 +300,9 @@ pub fn workspaces_body(t: &Theme, cx: &App) -> AnyElement {
             .px(px(10.0))
             .gap(px(8.0))
             .items_center()
+            .cursor_pointer()
             .hover(move |s| s.bg(hover))
+            .on_click(move |_, window, cx| edit_in_settings(id, window, cx))
             .child(
                 div()
                     .flex_none()

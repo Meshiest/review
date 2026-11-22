@@ -247,6 +247,23 @@ fn remotes_lists_the_workspaces_and_the_machines(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_a_workspace_edits_it_in_the_settings(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    let workspaces = load_workspaces(&mut shell);
+    shell.click("activity-remotes");
+    shell.click("workspace-row-0");
+    assert!(shell.shown_tabs().iter().any(|tab| tab == "Settings"));
+    let id = shell.update(|_, cx| workspaces.read(cx).wanted()[0].id);
+    let focused = shell.update(|window, cx| {
+        SettingsPanel::existing(cx)
+            .expect("the settings are open")
+            .read(cx)
+            .workspace_has_focus(id, window, cx)
+    });
+    assert!(focused, "as Edit in Settings does");
+}
+
+#[gpui::test]
 fn a_hidden_host_leaves_the_list_until_shown_again(cx: &mut TestAppContext) {
     let scratch = Scratch::new("hidden-hosts");
     let settings = scratch.join("settings.toml");
