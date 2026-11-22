@@ -17,7 +17,7 @@ use app::tab_menu::{self, TabAction};
 use app::terminal_panel::TerminalPanel;
 use app::terminals::{TerminalSpec, Terminals, Where};
 use app::workspaces::Workspaces;
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext};
+use gpui::{Entity, MouseButton, TestAppContext};
 use gpui_kit::component::dock::{PanelId, PanelInfo, PanelState};
 
 use crate::harness::{Options, Scratch, ShellWindow, StartLayout, open_shell};
@@ -64,10 +64,7 @@ fn section_panel(shell: &mut ShellWindow, section: Section) -> Entity<SectionPan
 
 fn right_click(shell: &mut ShellWindow, selector: &str) {
     let at = shell.bounds_of(String::leak(selector.to_owned())).center();
-    let none = Modifiers::none();
-    shell.cx.simulate_mouse_move(at, None, none);
-    shell.cx.simulate_mouse_down(at, MouseButton::Right, none);
-    shell.cx.simulate_mouse_up(at, MouseButton::Right, none);
+    shell.click_button_at(at, MouseButton::Right);
     shell.settle();
 }
 
