@@ -8,7 +8,7 @@ use app::panels::{CONVERSATION, DIFF, PanelKind, tab_selector};
 use app::session::OpenMode;
 use app::sidebar_panels::Section;
 use app::tab_menu::{self, TabAction};
-use gpui::{Modifiers, MouseButton, SharedString, TestAppContext};
+use gpui::{MouseButton, SharedString, TestAppContext};
 use gpui_kit::component::dock::{DockPlacement, PanelId};
 
 use crate::harness::{Options, ShellWindow, open_shell};
@@ -99,11 +99,7 @@ fn a_right_click_opens_the_menu_and_its_entries_act(cx: &mut TestAppContext) {
     let tab = shell
         .bounds_of(String::leak(tab_selector(&key, PanelKind::Diff)))
         .center();
-    let none = Modifiers::none();
-    shell.cx.simulate_mouse_move(tab, None, none);
-    shell.cx.simulate_mouse_down(tab, MouseButton::Right, none);
-    shell.cx.simulate_mouse_up(tab, MouseButton::Right, none);
-    shell.settle();
+    shell.click_button_at(tab, MouseButton::Right);
     assert!(
         shell.element(SharedString::from("popup-menu")).is_some(),
         "the tab's menu is open"

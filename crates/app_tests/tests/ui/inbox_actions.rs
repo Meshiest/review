@@ -14,7 +14,7 @@ use app::panels::PanelKind;
 use app::session::OpenMode;
 use app::sink::Verdict;
 use forge::model::{ForgeKind, MergeMethod, PrState};
-use gpui::{Modifiers, MouseButton, SharedString, Task, TestAppContext};
+use gpui::{MouseButton, SharedString, Task, TestAppContext};
 
 use crate::harness::{
     FakeForge, Options, Scratch, ShellWindow, fake_services, go_live, open_shell,
@@ -123,11 +123,7 @@ fn forbidden_entries_are_disabled_with_the_reason(cx: &mut TestAppContext) {
 fn a_right_click_opens_the_rows_menu(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
     let at = shell.bounds_of("inbox-title-42").center();
-    let none = Modifiers::none();
-    shell.cx.simulate_mouse_move(at, None, none);
-    shell.cx.simulate_mouse_down(at, MouseButton::Right, none);
-    shell.cx.simulate_mouse_up(at, MouseButton::Right, none);
-    shell.settle();
+    shell.click_button_at(at, MouseButton::Right);
     assert!(
         shell.element(SharedString::from("popup-menu")).is_some(),
         "the row's menu is open"

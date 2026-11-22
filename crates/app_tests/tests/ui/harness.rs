@@ -24,7 +24,7 @@ use diff::Side;
 use diff_view::DiffView;
 use gpui::{
     App, AppContext as _, Bounds, ElementId, Entity, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window, point, px, size,
 };
 use gpui_base::test_support::ElementSnapshot;
@@ -297,10 +297,62 @@ impl ShellWindow {
 
     /// Clicks the middle of `bounds`.
     pub fn click_at(&mut self, position: Point<Pixels>) {
-        self.cx
-            .simulate_mouse_move(position, None, Modifiers::none());
-        self.cx.simulate_click(position, Modifiers::none());
+        self.click_at_with(position, MouseButton::Left, Modifiers::none());
+    }
+
+    /// Clicks `button` at `position`: a right click, a middle click, a
+    /// mouse's back or forward button.
+    pub fn click_button_at(&mut self, position: Point<Pixels>, button: MouseButton) {
+        self.click_at_with(position, button, Modifiers::none());
+    }
+
+    fn click_at_with(
+        &mut self,
+        position: Point<Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+    ) {
+        self.pointer(MouseMoveEvent {
+            position,
+            modifiers,
+            pressed_button: None,
+        });
+        self.press(position, button, modifiers, 1);
         self.settle();
+    }
+
+    /// One press and release of `button` at `position`.
+    fn press(
+        &mut self,
+        position: Point<Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+        click_count: usize,
+    ) {
+        self.pointer(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        self.pointer(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+        });
+    }
+
+    /// Delivers a mouse event to the window as last drawn, running no task.
+    /// gpui's `simulate_*` settle after each event, which lets an answer
+    /// from the store or the forge hub land between a press and its release
+    /// and move the target away; a gesture sent this way hits the frame its
+    /// position was read from, as a user's click hits what is on screen.
+    fn pointer(&mut self, event: impl gpui::InputEvent) {
+        self.cx.update(|window, cx| {
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
     }
 
     /// Rests the mouse on the element with this `debug_selector` long enough
@@ -342,26 +394,45 @@ impl ShellWindow {
     /// Presses at `from`, moves to `to` in steps with the button held, and
     /// lets go there: a drag.
     pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
-        let none = Modifiers::none();
-        self.cx.simulate_mouse_move(from, None, none);
-        self.cx.simulate_mouse_down(from, MouseButton::Left, none);
+        let modifiers = Modifiers::none();
+        let moved = |position, pressed_button| MouseMoveEvent {
+            position,
+            modifiers,
+            pressed_button,
+        };
+        self.pointer(moved(from, None));
+        self.pointer(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        });
         for step in 1..=4u8 {
             let along = f32::from(step) / 4.0;
             let at = point(
                 from.x + (to.x - from.x) * along,
                 from.y + (to.y - from.y) * along,
             );
-            self.cx.simulate_mouse_move(at, MouseButton::Left, none);
+            self.pointer(moved(at, Some(MouseButton::Left)));
         }
-        self.cx.simulate_mouse_up(to, MouseButton::Left, none);
+        self.pointer(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers,
+            click_count: 1,
+        });
         self.settle();
     }
 
     /// Turns the wheel over `position` by `dy` pixels (down is positive).
     pub fn scroll_at(&mut self, position: Point<Pixels>, dy: f32) {
-        self.cx
-            .simulate_mouse_move(position, None, Modifiers::none());
-        self.cx.simulate_event(ScrollEvent {
+        self.pointer(MouseMoveEvent {
+            position,
+            modifiers: Modifiers::none(),
+            pressed_button: None,
+        });
+        self.pointer(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(0.0), px(-dy))),
             ..ScrollEvent::default()
@@ -427,31 +498,20 @@ impl ShellWindow {
     /// Clicks with a modifier held, as Ctrl+click does.
     pub fn click_with(&mut self, selector: &str, modifiers: Modifiers) {
         let center = self.bounds_of(String::leak(selector.to_owned())).center();
-        self.cx.simulate_mouse_move(center, None, modifiers);
-        self.cx.simulate_click(center, modifiers);
-        self.settle();
+        self.click_at_with(center, MouseButton::Left, modifiers);
     }
 
     /// Double-clicks the element with this `debug_selector`: two presses,
     /// the second counted as the second click.
     pub fn double_click(&mut self, selector: &str) {
         let position = self.bounds_of(String::leak(selector.to_owned())).center();
-        self.cx
-            .simulate_mouse_move(position, None, Modifiers::none());
+        self.pointer(MouseMoveEvent {
+            position,
+            modifiers: Modifiers::none(),
+            pressed_button: None,
+        });
         for click_count in 1..=2 {
-            self.cx.simulate_event(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Modifiers::none(),
-                click_count,
-                first_mouse: false,
-            });
-            self.cx.simulate_event(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                modifiers: Modifiers::none(),
-                click_count,
-            });
+            self.press(position, MouseButton::Left, Modifiers::none(), click_count);
         }
         self.settle();
     }

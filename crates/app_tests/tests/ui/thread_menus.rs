@@ -20,7 +20,7 @@ use forge::model::{
     Anchor, Comment, CommentId, ForgeKind, LineRef, Position, PrNumber, RepoRef, Resolution, Side,
     Thread, ThreadId, User,
 };
-use gpui::{Modifiers, MouseButton, TestAppContext};
+use gpui::{MouseButton, TestAppContext};
 
 use crate::harness::{Options, Scratch, ShellWindow, fake_services, go_live, open_shell};
 
@@ -78,11 +78,7 @@ fn in_view(shell: &mut ShellWindow, selector: &str) -> bool {
 
 fn right_click(shell: &mut ShellWindow, selector: &str) {
     let at = shell.bounds_of(String::leak(selector.to_owned())).center();
-    let none = Modifiers::none();
-    shell.cx.simulate_mouse_move(at, None, none);
-    shell.cx.simulate_mouse_down(at, MouseButton::Right, none);
-    shell.cx.simulate_mouse_up(at, MouseButton::Right, none);
-    shell.settle();
+    shell.click_button_at(at, MouseButton::Right);
 }
 
 /// The current thread of the diff's cards, as an id.

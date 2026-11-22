@@ -361,15 +361,7 @@ fn a_right_click_on_a_repository_header_opens_its_menu(cx: &mut TestAppContext) 
     shell.click("inbox-section-1");
     shell.click("group-by-repo");
     let at = shell.bounds_of("repo-group-2-review").center();
-    let none = gpui::Modifiers::none();
-    shell.cx.simulate_mouse_move(at, None, none);
-    shell
-        .cx
-        .simulate_mouse_down(at, gpui::MouseButton::Right, none);
-    shell
-        .cx
-        .simulate_mouse_up(at, gpui::MouseButton::Right, none);
-    shell.settle();
+    shell.click_button_at(at, gpui::MouseButton::Right);
     let menu = shell
         .element(SharedString::from("popup-menu"))
         .expect("the repository's menu is open")
@@ -721,15 +713,7 @@ fn review_requested_can_leave_its_drafts_out_and_remembers_it(
 
     // The header's menu opens on a right click.
     let at = shell.bounds_of("inbox-section-0").center();
-    let none = gpui::Modifiers::none();
-    shell.cx.simulate_mouse_move(at, None, none);
-    shell
-        .cx
-        .simulate_mouse_down(at, gpui::MouseButton::Right, none);
-    shell
-        .cx
-        .simulate_mouse_up(at, gpui::MouseButton::Right, none);
-    shell.settle();
+    shell.click_button_at(at, gpui::MouseButton::Right);
     assert!(
         shell.element(SharedString::from("popup-menu")).is_some(),
         "the section header's menu is open"

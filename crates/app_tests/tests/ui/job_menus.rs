@@ -13,7 +13,7 @@ use app::panels::LOG;
 use app::subscriptions::Subscriptions;
 use forge::Capabilities;
 use forge::model::{CiJob, CiRun, CiState, ForgeKind, JobId, PullRequest};
-use gpui::{Modifiers, MouseButton, SharedString, TestAppContext};
+use gpui::{MouseButton, SharedString, TestAppContext};
 
 use crate::pipelines::{open_card, reveal};
 
@@ -44,11 +44,7 @@ fn with_failed_jobs() -> (PullRequest, ForgeKind, CiRun) {
 fn right_click(shell: &mut ShellWindow, selector: &str) {
     reveal(shell, selector);
     let at = shell.bounds_of(String::leak(selector.to_owned())).center();
-    let none = Modifiers::none();
-    shell.cx.simulate_mouse_move(at, None, none);
-    shell.cx.simulate_mouse_down(at, MouseButton::Right, none);
-    shell.cx.simulate_mouse_up(at, MouseButton::Right, none);
-    shell.settle();
+    shell.click_button_at(at, MouseButton::Right);
 }
 
 fn entries(shell: &mut ShellWindow, menu: &JobMenu) -> Vec<JobEntry> {

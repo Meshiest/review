@@ -13,10 +13,7 @@ use app::panels::{DIFF, PanelKind, tab_selector};
 use app::session::OpenMode;
 use app::sidebar_panels::{Section, SectionPanel, View};
 use app::tab_menu;
-use gpui::{
-    Axis, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    SharedString, TestAppContext, px,
-};
+use gpui::{Axis, Entity, MouseButton, Pixels, Point, SharedString, TestAppContext, px};
 use gpui_kit::component::dock::{DockAreaState, DockPlacement, PanelId, PanelInfo, PanelState};
 
 use crate::harness::{Options, Scratch, ShellWindow, StartLayout, open_shell};
@@ -351,22 +348,7 @@ fn diff_menu_button(shell: &mut ShellWindow) -> Point<Pixels> {
 }
 
 fn middle_click(shell: &mut ShellWindow, position: Point<Pixels>) {
-    let none = Modifiers::none();
-    shell.cx.simulate_mouse_move(position, None, none);
-    shell.cx.simulate_event(MouseDownEvent {
-        button: MouseButton::Middle,
-        position,
-        modifiers: none,
-        click_count: 1,
-        first_mouse: false,
-    });
-    shell.cx.simulate_event(MouseUpEvent {
-        button: MouseButton::Middle,
-        position,
-        modifiers: none,
-        click_count: 1,
-    });
-    shell.settle();
+    shell.click_button_at(position, MouseButton::Middle);
 }
 
 #[gpui::test]
