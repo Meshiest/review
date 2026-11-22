@@ -28,6 +28,7 @@ mod inbox;
 mod inbox_actions;
 mod inbox_remove_repo;
 mod isolation;
+mod issues;
 mod job_menus;
 mod navigation;
 mod palette;
