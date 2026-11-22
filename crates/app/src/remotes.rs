@@ -10,8 +10,8 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -254,11 +254,12 @@ fn open_terminal(machine: &Machine, cwd: Option<String>, window: &mut Window, cx
 }
 
 /// A menu entry the tests find by its `debug_selector`.
-fn menu_item(selector: &'static str, label: &'static str) -> PopupMenuItem {
+fn menu_item(selector: &'static str, label: impl Into<SharedString>) -> PopupMenuItem {
+    let label = label.into();
     PopupMenuItem::element(move |_, _| {
         div()
             .debug_selector(move || selector.to_owned())
-            .child(label)
+            .child(label.clone())
     })
 }
 
@@ -359,9 +360,21 @@ fn edit_in_settings(id: WorkspaceId, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Opens the settings with a new workspace row on `machine`, unsaved until
+/// its Save.
+fn new_workspace_on(machine: &Machine, window: &mut Window, cx: &mut App) {
+    if let Some(shell) = Shell::global(cx) {
+        shell.update(cx, |shell, cx| shell.show_settings(window, cx));
+    }
+    let key = workspaces::machine_key(machine);
+    if let Some(panel) = SettingsPanel::existing(cx) {
+        panel.update(cx, |panel, cx| panel.add_workspace_on(key, window, cx));
+    }
+}
+
 /// A row per machine, this PC first: a click folds its terminals out under
 /// it, a click on one of those shows its tab. Its right-click menu opens a
-/// terminal there or hides an SSH host.
+/// terminal there, starts a workspace there or hides an SSH host.
 pub fn hosts_body(t: &Theme, cx: &App) -> AnyElement {
     let c = &t.colors;
     let hover = c.hover;
@@ -482,12 +495,20 @@ pub fn hosts_body(t: &Theme, cx: &App) -> AnyElement {
 }
 
 fn host_menu(menu: PopupMenu, machine: &Machine) -> PopupMenu {
-    let open = machine.clone();
-    let menu = menu.item(
-        menu_item("host-open-terminal", "Open terminal")
-            .disabled(machine.fixture)
-            .on_click(move |_, window, cx| open_terminal(&open, None, window, cx)),
-    );
+    let (open, new) = (machine.clone(), machine.clone());
+    let menu = menu
+        .item(
+            menu_item("host-open-terminal", "Open terminal")
+                .disabled(machine.fixture)
+                .on_click(move |_, window, cx| open_terminal(&open, None, window, cx)),
+        )
+        .item(
+            menu_item(
+                "host-new-workspace",
+                format!("New workspace on {}", machine.name),
+            )
+            .on_click(move |_, window, cx| new_workspace_on(&new, window, cx)),
+        );
     if machine.is_local() {
         return menu;
     }

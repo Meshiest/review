@@ -1098,6 +1098,14 @@ impl SettingsPanel {
             .is_some_and(|row| row.name.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Whether row `ix`'s name has the keyboard, for tests.
+    #[must_use]
+    pub fn workspace_row_has_focus(&self, ix: usize, window: &Window, cx: &App) -> bool {
+        self.workspace_rows
+            .get(ix)
+            .is_some_and(|row| row.name.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     /// The workspaces as the rows hold them now, for tests.
     #[must_use]
     pub fn workspace_entries(&self, cx: &App) -> Vec<WorkspaceEntry> {
@@ -1536,6 +1544,27 @@ impl SettingsPanel {
         };
         self.workspace_rows
             .push(WorkspaceRow::new(None, &entry, window, cx));
+        cx.notify();
+    }
+
+    /// Adds a workspace row on `machine` (a [`workspaces::machine_key`]),
+    /// scrolled into view with the keyboard in its name; Save saves it.
+    pub fn add_workspace_on(
+        &mut self,
+        machine: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = WorkspaceEntry {
+            machine,
+            ..WorkspaceEntry::default()
+        };
+        let row = WorkspaceRow::new(None, &entry, window, cx);
+        let name = row.name.clone();
+        self.workspace_rows.push(row);
+        // The Workspaces section is the last, and the new row its last.
+        self.scroll.scroll_to_bottom();
+        name.update(cx, |name, cx| name.focus(window, cx));
         cx.notify();
     }
 

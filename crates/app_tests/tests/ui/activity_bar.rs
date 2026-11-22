@@ -234,6 +234,43 @@ fn remotes_lists_the_workspaces_and_the_machines(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_host_starts_a_new_workspace_in_the_settings(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    let workspaces = load_workspaces(&mut shell);
+    shell.click("activity-remotes");
+    right_click(&mut shell, "host-row-buildbox");
+    shell.click("host-new-workspace");
+    assert!(shell.shown_tabs().iter().any(|tab| tab == "Settings"));
+    let panel = settings_panel(&mut shell);
+    let machines: Vec<String> = shell.update(|_, cx| {
+        let entries = panel.read(cx).workspace_entries(cx);
+        entries.into_iter().map(|entry| entry.machine).collect()
+    });
+    assert_eq!(machines, ["local", "buildbox", "buildbox"], "a row on it");
+    let focused = shell.update(|window, cx| panel.read(cx).workspace_row_has_focus(2, window, cx));
+    assert!(focused, "its name has the keys");
+    let name = shell.bounds_of("workspace-name-2");
+    let height = shell.update(|window, _| window.viewport_size().height);
+    assert!(
+        name.top() >= gpui::px(0.0) && name.bottom() <= height,
+        "scrolled into view: {name:?} in {height:?}"
+    );
+    let saved = shell.update(|_, cx| workspaces.read(cx).wanted().len());
+    assert_eq!(saved, 2, "nothing saved before Save");
+
+    // This PC's menu offers one too, as the local machine.
+    right_click(&mut shell, "host-row-This PC");
+    shell.click("host-new-workspace");
+    let machines: Vec<String> = shell.update(|_, cx| {
+        let entries = panel.read(cx).workspace_entries(cx);
+        entries.into_iter().map(|entry| entry.machine).collect()
+    });
+    assert_eq!(machines.last().map(String::as_str), Some("local"));
+    let focused = shell.update(|window, cx| panel.read(cx).workspace_row_has_focus(3, window, cx));
+    assert!(focused);
+}
+
+#[gpui::test]
 fn a_click_on_a_workspace_edits_it_in_the_settings(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
     let workspaces = load_workspaces(&mut shell);
