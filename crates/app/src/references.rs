@@ -4,16 +4,24 @@
 //!
 //! Forge text is untrusted (see [`crate::untrusted`]): a reference only ever
 //! becomes an `https` URL on the pull request's own host, and a click opens
-//! a pull request in the app only when the app knows it or a configured
-//! forge has it; everything else goes to the browser through the same
-//! http(s)-only check as any other link.
+//! a pull request or an issue in the app only when the app knows it or a
+//! configured forge has it; everything else goes to the browser through the
+//! same http(s)-only check as any other link.
+//!
+//! A commit message is plain text: [`linked_line`] draws it with the issue
+//! and pull request references [`forge::refs::references`] finds in it as
+//! links.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use forge::model::{ForgeKind, PrNumber, RepoRef};
-use gpui::App;
+use forge::model::{ForgeKind, ItemKind, PrNumber, RepoRef};
+use gpui::{
+    AnyElement, App, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div,
+};
+use gpui_kit::component::h_flex;
 use markdown::mdast::Node;
 
 use crate::model::PrKey;
@@ -563,11 +571,116 @@ fn collect_text(node: &Node, text: &str, out: &mut Vec<Range<usize>>) {
     }
 }
 
+/// The web page of issue or pull request `number` of `repo`: a pull
+/// request's when `kind` says so, an issue's otherwise (on GitHub and
+/// Forgejo it leads to a pull request of that number too).
+#[must_use]
+pub fn item_url(forge: ForgeKind, repo: &RepoRef, number: u64, kind: Option<ItemKind>) -> String {
+    if kind == Some(ItemKind::PullRequest) {
+        return pr_url(forge, repo, PrNumber(number));
+    }
+    let tail = match forge {
+        ForgeKind::GitLab => "-/issues",
+        ForgeKind::GitHub | ForgeKind::Forgejo => "issues",
+    };
+    format!("https://{}/{}/{tail}/{number}", repo.host, repo.path())
+}
+
+/// One line of plain text (a commit message's title) with the issue and
+/// pull request references [`forge::refs::references`] finds in it as
+/// links, in the link color, that open their issue or pull request here
+/// (see [`crate::issues::open_reference`]); the row under them does not
+/// take the click. Each link's `debug_selector` is `ref-{id}-{number}`.
+/// Text without references truncates as a plain line does.
+pub fn linked_line(
+    id: &str,
+    text: &SharedString,
+    forge: ForgeKind,
+    repo: &RepoRef,
+    cx: &App,
+) -> AnyElement {
+    let context = forge::refs::RefContext { kind: forge, repo };
+    let found = forge::refs::references(text, &context);
+    if found.is_empty() {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(text.clone())
+            .into_any_element();
+    }
+    let t = crate::ui::theme(cx);
+    let link = t.colors.link;
+    let mut parts: Vec<AnyElement> = Vec::new();
+    let mut at = 0;
+    for (ix, reference) in found.into_iter().enumerate() {
+        if reference.range.start > at {
+            parts.push(
+                div()
+                    .flex_none()
+                    .child(text[at..reference.range.start].to_owned())
+                    .into_any_element(),
+            );
+        }
+        let label = text[reference.range.clone()].to_owned();
+        let url = item_url(forge, &reference.repo, reference.number, reference.kind);
+        let selector = format!("ref-{id}-{}", reference.number);
+        let shown: SharedString = url.clone().into();
+        parts.push(
+            div()
+                .id(SharedString::from(format!("ref-{id}-{ix}")))
+                .debug_selector(move || selector)
+                .flex_none()
+                .cursor_pointer()
+                .text_color(link)
+                .hover(|s| s.underline())
+                .tooltip(move |_, cx| crate::ui::link::tip(shown.clone(), cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    crate::issues::open_reference(
+                        reference.repo.clone(),
+                        reference.number,
+                        reference.kind,
+                        Some(url.clone()),
+                        cx,
+                    );
+                })
+                .child(label)
+                .into_any_element(),
+        );
+        at = reference.range.end;
+    }
+    if at < text.len() {
+        parts.push(
+            div()
+                .flex_none()
+                .child(text[at..].to_owned())
+                .into_any_element(),
+        );
+    }
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .children(parts)
+        .into_any_element()
+}
+
 /// Follows a link from forge text or a header: a pull request the app knows,
 /// or one a configured forge has, opens in the preview tab; anything else
 /// opens in the browser if it is still an http(s) URL.
 pub fn open_link(url: &str, cx: &mut App) {
     if !is_web_url(url) {
+        return;
+    }
+    // An issue page of a forge the app reads: the issue's tab, or the pull
+    // request of that number.
+    if let Some((repo, number, kind)) = crate::issues::issue_target(url)
+        && crate::issues::can_open(&repo, cx)
+    {
+        crate::issues::open_reference(repo, number, kind, Some(url.to_owned()), cx);
         return;
     }
     let session = Session::try_global(cx);

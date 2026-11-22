@@ -1247,6 +1247,7 @@ impl Render for DiffPanel {
             let (session, key) = (self.session.clone(), open.key.clone());
             commits::banner(
                 &view.commit,
+                (open.pr.forge, &open.key.repo),
                 move |cx| {
                     session.update(cx, |session, cx| session.set_shown_commit(&key, None, cx));
                 },

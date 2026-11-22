@@ -1,6 +1,6 @@
 //! The sidebar's panels: Inbox, Stack, Threads, Files and Repos (the Merges
-//! view), Workspaces and SSH remotes (the Remotes view), one
-//! [`SectionPanel`] each, in the left region of the app's one dock. The
+//! view), Issues (the Issues view), Workspaces and SSH remotes (the Remotes
+//! view), one [`SectionPanel`] each, in the left region of the app's one dock. The
 //! activity bar picks the view; the shell keeps the other view's layout
 //! aside. Merges starts in one column, the inbox on top, the focused pull
 //! request's sections under it and Repos folded at the bottom; the user can
@@ -76,6 +76,8 @@ pub enum Section {
     Threads,
     Files,
     Repos,
+    /// The issue inbox.
+    Issues,
     /// The workspaces "Review with agent" runs in.
     Workspaces,
     /// This PC and the SSH config's hosts, with their terminals.
@@ -83,12 +85,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Inbox,
         Self::Stack,
         Self::Threads,
         Self::Files,
         Self::Repos,
+        Self::Issues,
         Self::Workspaces,
         Self::Hosts,
     ];
@@ -102,6 +105,7 @@ impl Section {
             Self::Threads => "Threads",
             Self::Files => "Files",
             Self::Repos => "Repos",
+            Self::Issues => "Issues",
             Self::Workspaces => "Workspaces",
             Self::Hosts => "SSH remotes",
         }
@@ -118,6 +122,7 @@ impl Section {
     pub fn view(self) -> View {
         match self {
             Self::Workspaces | Self::Hosts => View::Remotes,
+            Self::Issues => View::Issues,
             _ => View::Merges,
         }
     }
@@ -131,6 +136,7 @@ impl Section {
             Self::Threads => (Some(THREADS_HEIGHT), false),
             Self::Files => (None, false),
             Self::Repos => (Some(FOLDED_MIN), true),
+            Self::Issues => (None, false),
             Self::Workspaces => (Some(WORKSPACES_HEIGHT), false),
             Self::Hosts => (None, false),
         }
@@ -144,18 +150,21 @@ pub enum View {
     /// The inbox and the focused pull request's sections.
     #[default]
     Merges,
+    /// The issue inbox.
+    Issues,
     /// The workspaces and the machines terminals open on.
     Remotes,
 }
 
 impl View {
-    pub const ALL: [Self; 2] = [Self::Merges, Self::Remotes];
+    pub const ALL: [Self; 3] = [Self::Merges, Self::Issues, Self::Remotes];
 
     /// Its name, which the saved layouts key it by.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Merges => "Merges",
+            Self::Issues => "Issues",
             Self::Remotes => "Remotes",
         }
     }
@@ -176,6 +185,7 @@ impl View {
                 Section::Files,
                 Section::Repos,
             ],
+            Self::Issues => &[Section::Issues],
             Self::Remotes => &[Section::Workspaces, Section::Hosts],
         }
     }
@@ -208,8 +218,18 @@ pub struct SectionPanel {
     /// Where the panel was drawn in the last frame, without its tab bar.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     _sidebar: Subscription,
-    /// What a Remotes section's title counts.
+    /// What a Remotes or the Issues section's title counts.
     _remotes: Vec<Subscription>,
+}
+
+/// What a section draws from besides the sidebar: the Remotes sections'
+/// workspaces and machines, the Issues section's issues.
+fn observe_sources<T: 'static>(section: Section, cx: &mut Context<T>) -> Vec<Subscription> {
+    let mut subscriptions = crate::remotes::observe(section, cx);
+    if section == Section::Issues {
+        subscriptions.extend(crate::issues::inbox::observe(cx));
+    }
+    subscriptions
 }
 
 impl EventEmitter<PanelEvent> for SectionPanel {}
@@ -263,7 +283,7 @@ impl SectionPanel {
         let body = cx.new(|cx| SectionBody {
             section,
             _sidebar: cx.observe(&sidebar, |_, _, cx| cx.notify()),
-            _remotes: crate::remotes::observe(section, cx),
+            _remotes: observe_sources(section, cx),
             sidebar: sidebar.clone(),
             slots: slots.clone(),
             scroll: ScrollHandle::new(),
@@ -274,7 +294,7 @@ impl SectionPanel {
             section,
             focus: focus.unwrap_or_else(|| cx.focus_handle()),
             _sidebar: cx.observe(&sidebar, |_, _, cx| cx.notify()),
-            _remotes: crate::remotes::observe(section, cx),
+            _remotes: observe_sources(section, cx),
             sidebar,
             slots,
             body,
@@ -904,14 +924,15 @@ pub fn install(dock: &Entity<DockArea>, view: View, window: &mut Window, cx: &mu
     }
 }
 
-/// The view the sidebar shows: Remotes when its left region holds one of
-/// Remotes' sections, else Merges.
+/// The view the sidebar shows: the one whose sections its left region
+/// holds, Merges when it holds none of another's.
 #[must_use]
 pub fn shown_view(dock: &DockArea, cx: &App) -> View {
-    let remotes = sidebar_sections(dock)
+    sidebar_sections(dock)
         .iter()
-        .any(|panel| panel.read(cx).section.view() == View::Remotes);
-    if remotes { View::Remotes } else { View::Merges }
+        .map(|panel| panel.read(cx).section.view())
+        .find(|view| *view != View::Merges)
+        .unwrap_or(View::Merges)
 }
 
 /// The section panels in the sidebar, in layout order.
@@ -1109,6 +1130,11 @@ impl BasePanel for SectionPanel {
         if self.section == Section::Inbox {
             self.sidebar.read(cx).inbox.refresh_slots.set_shown(active);
         }
+        if self.section == Section::Issues
+            && let Some(issues) = crate::issues::Issues::try_global(cx)
+        {
+            issues.read(cx).refresh_slots().set_shown(active);
+        }
         // Reaches the shell, which then asks for frames while icons spin.
         cx.notify();
     }
@@ -1141,15 +1167,15 @@ impl Panel for SectionPanel {
         let t = ui::theme(cx);
         let c = &t.colors;
         let note = self.sidebar.read(cx).note(self.section, cx);
-        let (group, refresh) = if self.section == Section::Inbox {
-            self.sidebar.update(cx, |sidebar, cx| {
+        let (group, refresh) = match self.section {
+            Section::Inbox => self.sidebar.update(cx, |sidebar, cx| {
                 (
                     Some(sidebar.group_toggle(&t, cx)),
                     sidebar.refresh_button(&t, cx),
                 )
-            })
-        } else {
-            (None, None)
+            }),
+            Section::Issues => (None, crate::issues::inbox::refresh_button(&t, cx)),
+            _ => (None, None),
         };
         let name = self.section.name();
         let hover = c.hover;
@@ -1230,6 +1256,7 @@ impl Render for SectionPanel {
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.repos_search_row(window, cx)),
             ),
+            (false, Section::Issues) => crate::issues::inbox::filter_row(window, cx),
             _ => None,
         };
         let root = v_flex()
@@ -1298,6 +1325,7 @@ impl Render for SectionBody {
         let remote = match (look.collapsed, section) {
             (false, Section::Workspaces) => Some(crate::remotes::workspaces_body(&t, cx)),
             (false, Section::Hosts) => Some(crate::remotes::hosts_body(&t, cx)),
+            (false, Section::Issues) => Some(crate::issues::inbox::body(&t, cx)),
             _ => None,
         };
         let (title, content, note) = self.sidebar.update(cx, |sidebar, cx| {
@@ -1310,7 +1338,7 @@ impl Render for SectionBody {
                 (false, Section::Threads) => sidebar.threads_section(&t, cx),
                 (false, Section::Files) => sidebar.files_section(&t, cx),
                 (false, Section::Repos) => Some(sidebar.repos_body(&t, cx)),
-                (false, Section::Workspaces | Section::Hosts) => remote,
+                (false, Section::Workspaces | Section::Hosts | Section::Issues) => remote,
             };
             (title, content, sidebar.note(section, cx))
         });

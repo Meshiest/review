@@ -712,13 +712,18 @@ impl Sidebar {
             Section::Inbox => return format!("{} open", session.inbox.prs.len()),
             Section::Repos => return self.repos_note(cx),
             Section::Workspaces | Section::Hosts => return crate::remotes::note(section, cx),
+            Section::Issues => return crate::issues::inbox::note(cx),
             _ => {}
         }
         let Some(open) = session.open_pr() else {
             return String::new();
         };
         match section {
-            Section::Inbox | Section::Repos | Section::Workspaces | Section::Hosts => String::new(),
+            Section::Inbox
+            | Section::Repos
+            | Section::Issues
+            | Section::Workspaces
+            | Section::Hosts => String::new(),
             Section::Stack => match open.stack.members.len() {
                 0 | 1 => String::new(),
                 n => format!("{n} pull requests"),

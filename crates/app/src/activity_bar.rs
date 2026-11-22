@@ -1,8 +1,9 @@
 //! The activity bar: a strip down the window's left edge, outside the dock,
 //! that picks what the sidebar shows (Merges: the inbox and the focused
-//! pull request; Remotes: the workspaces and the machines) and opens the
-//! settings from its foot. The picked view has an accent edge while the
-//! sidebar is open; a click on it hides or shows the sidebar, as Ctrl+B does.
+//! pull request; Issues: the issue inbox; Remotes: the workspaces and the
+//! machines) and opens the settings from its foot. The picked view has an
+//! accent edge while the sidebar is open; a click on it hides or shows the
+//! sidebar, as Ctrl+B does.
 
 use gpui::{
     Action, AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement,
@@ -22,6 +23,8 @@ actions!(
         /// `Ctrl+Shift+M`: the sidebar shows Merges; when it does already,
         /// hides or shows it.
         ShowMerges,
+        /// `Ctrl+Shift+I`: the sidebar shows Issues, the same way.
+        ShowIssues,
         /// `Ctrl+Shift+R`: the sidebar shows Remotes, the same way.
         ShowRemotes
     ]
@@ -39,6 +42,7 @@ impl View {
     fn icon(self) -> IconName {
         match self {
             Self::Merges => IconName::GitPullRequest,
+            Self::Issues => IconName::CircleDot,
             Self::Remotes => IconName::Server,
         }
     }
@@ -46,6 +50,7 @@ impl View {
     fn selector(self) -> &'static str {
         match self {
             Self::Merges => "activity-merges",
+            Self::Issues => "activity-issues",
             Self::Remotes => "activity-remotes",
         }
     }
@@ -53,18 +58,49 @@ impl View {
     fn action(self) -> Box<dyn Action> {
         match self {
             Self::Merges => Box::new(ShowMerges),
+            Self::Issues => Box::new(ShowIssues),
             Self::Remotes => Box::new(ShowRemotes),
         }
     }
 }
 
 /// What the bar draws: the view shown, whether the sidebar is open (the
-/// accent edge marks the view only then), and how many inbox pull requests
-/// wait on the user's review (Merges' badge, none at 0).
+/// accent edge marks the view only then), how many inbox pull requests
+/// wait on the user's review (Merges' badge, none at 0) and how many open
+/// issues are assigned to them (Issues' badge).
 pub struct Bar {
     pub view: View,
     pub open: bool,
     pub awaiting: usize,
+    pub assigned: usize,
+}
+
+/// A view's count in its corner, capped at [`BADGE_MAX`].
+fn badge(selector: &'static str, count: usize, cx: &Context<Shell>) -> gpui::Div {
+    let t = ui::theme(cx);
+    let c = &t.colors;
+    let count = if count > BADGE_MAX {
+        format!("{BADGE_MAX}+")
+    } else {
+        count.to_string()
+    };
+    div()
+        .debug_selector(move || selector.into())
+        .absolute()
+        .top(px(5.0))
+        .right(px(4.0))
+        .min_w(px(16.0))
+        .h(px(16.0))
+        .px(px(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(c.accent)
+        .text_color(c.accent_text)
+        .mono(&t)
+        .tiny(&t)
+        .child(count)
 }
 
 impl Bar {
@@ -72,30 +108,15 @@ impl Bar {
         let t = ui::theme(cx);
         let c = &t.colors;
         let views = View::ALL.map(|view| {
-            let badge = (view == View::Merges && self.awaiting > 0).then(|| {
-                let count = if self.awaiting > BADGE_MAX {
-                    format!("{BADGE_MAX}+")
-                } else {
-                    self.awaiting.to_string()
-                };
-                div()
-                    .debug_selector(|| "activity-merges-badge".into())
-                    .absolute()
-                    .top(px(5.0))
-                    .right(px(4.0))
-                    .min_w(px(16.0))
-                    .h(px(16.0))
-                    .px(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(c.accent)
-                    .text_color(c.accent_text)
-                    .mono(&t)
-                    .tiny(&t)
-                    .child(count)
-            });
+            let badge = match view {
+                View::Merges if self.awaiting > 0 => {
+                    Some(badge("activity-merges-badge", self.awaiting, cx))
+                }
+                View::Issues if self.assigned > 0 => {
+                    Some(badge("activity-issues-badge", self.assigned, cx))
+                }
+                _ => None,
+            };
             button(
                 view.selector(),
                 view.icon(),

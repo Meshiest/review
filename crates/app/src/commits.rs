@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use chrono::Utc;
-use forge::model::{RepoRef, Timestamp};
+use forge::model::{ForgeKind, RepoRef, Timestamp};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -17,6 +17,7 @@ use repo::{FileListOptions, ObjectId};
 
 use crate::model::{PrKey, relative_time};
 use crate::opener::{self, Built};
+use crate::references;
 use crate::services::ObjectStores;
 use crate::session::{OpenDiff, Session};
 use crate::ui::{self, TextExt as _, fold};
@@ -190,61 +191,62 @@ pub fn list(
     let t = ui::theme(cx);
     let c = &t.colors;
     let older = commits.total.saturating_sub(commits.list.len());
-    let rows = commits.list.iter().enumerate().map(|(ix, commit)| {
-        let on = shown == Some(&commit.sha);
-        let short = commit.short().to_owned();
-        let (session, key, sha) = (session.clone(), key.clone(), commit.sha.clone());
-        let row = h_flex()
-            .id(("commit-row", ix))
-            .debug_selector(move || format!("commit-{short}"))
-            .w_full()
-            .min_w_0()
-            .h(px(28.0))
-            .px(px(10.0))
-            .gap(px(10.0))
-            .items_center()
-            .when(ix > 0, |el| el.border_t_1().border_color(c.border))
-            .when(on, |el| el.bg(c.selected));
-        fold::toggle_row(row, &t, move |_, _, cx| {
-            session.update(cx, |session, cx| {
-                session.show_commit(&key, Some(sha.clone()), cx);
-            });
-        })
-        .child(
-            div()
-                .flex_none()
-                .mono(&t)
-                .text_color(if on { c.accent_fg } else { c.text_secondary })
-                .child(commit.short().to_owned()),
-        )
-        .child(
-            div()
-                .flex_1()
+    let forge = session
+        .read(cx)
+        .pr(key)
+        .map_or(ForgeKind::GitHub, |open| open.pr.forge);
+    let repo = &key.repo;
+    let rows =
+        commits.list.iter().enumerate().map(|(ix, commit)| {
+            let on = shown == Some(&commit.sha);
+            let short = commit.short().to_owned();
+            let (session, key, sha) = (session.clone(), key.clone(), commit.sha.clone());
+            let row = h_flex()
+                .id(("commit-row", ix))
+                .debug_selector(move || format!("commit-{short}"))
+                .w_full()
                 .min_w_0()
-                .truncate()
-                .text_color(c.text)
-                .child(commit.title.clone()),
-        )
-        .when(commit.merge, |el| {
-            el.child(ui::chip(cx, "merge", c.text_muted))
-        })
-        .child(
-            div()
-                .flex_none()
-                .max_w(px(160.0))
-                .truncate()
-                .text_color(c.text_muted)
-                .child(commit.author.clone()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .w(px(32.0))
-                .text_right()
-                .text_color(c.text_muted)
-                .child(commit.age()),
-        )
-    });
+                .h(px(28.0))
+                .px(px(10.0))
+                .gap(px(10.0))
+                .items_center()
+                .when(ix > 0, |el| el.border_t_1().border_color(c.border))
+                .when(on, |el| el.bg(c.selected));
+            fold::toggle_row(row, &t, move |_, _, cx| {
+                session.update(cx, |session, cx| {
+                    session.show_commit(&key, Some(sha.clone()), cx);
+                });
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .mono(&t)
+                    .text_color(if on { c.accent_fg } else { c.text_secondary })
+                    .child(commit.short().to_owned()),
+            )
+            .child(div().flex_1().min_w_0().flex().text_color(c.text).child(
+                references::linked_line(commit.short(), &commit.title, forge, repo, cx),
+            ))
+            .when(commit.merge, |el| {
+                el.child(ui::chip(cx, "merge", c.text_muted))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(160.0))
+                    .truncate()
+                    .text_color(c.text_muted)
+                    .child(commit.author.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(32.0))
+                    .text_right()
+                    .text_color(c.text_muted)
+                    .child(commit.age()),
+            )
+        });
     v_flex()
         .debug_selector(|| "commit-list".into())
         .w_full()
@@ -281,9 +283,15 @@ pub fn list(
         .into_any_element()
 }
 
-/// The Diff panel's line over one commit's diff: which commit, that it is
-/// read-only, and the way back to all changes.
-pub fn banner(commit: &PrCommit, show_all: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
+/// The Diff panel's line over one commit's diff: which commit (its
+/// references linked), that it is read-only, and the way back to all
+/// changes.
+pub fn banner(
+    commit: &PrCommit,
+    (forge, repo): (ForgeKind, &RepoRef),
+    show_all: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let t = ui::theme(cx);
     let c = &t.colors;
     h_flex()
@@ -310,9 +318,15 @@ pub fn banner(commit: &PrCommit, show_all: impl Fn(&mut App) + 'static, cx: &App
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .flex()
                 .text_color(c.text)
-                .child(commit.title.clone()),
+                .child(references::linked_line(
+                    &format!("banner-{}", commit.short()),
+                    &commit.title,
+                    forge,
+                    repo,
+                    cx,
+                )),
         )
         .child(
             div()

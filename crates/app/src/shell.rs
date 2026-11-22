@@ -1,8 +1,8 @@
 //! The window: title bar, the activity bar, the dock and the status bar.
 //! The dock's left region is the sidebar (the view the activity bar picks:
-//! the inbox and the focused pull request's sections, or the workspaces and
-//! the machines), its center the pull requests' tabs; a tab moves between
-//! them like between any two groups.
+//! the inbox and the focused pull request's sections, the issues, or the
+//! workspaces and the machines), its center the pull requests' and issues'
+//! tabs; a tab moves between them like between any two groups.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -28,9 +28,11 @@ use gpui_kit::component::{
 use diff_view::FrameClock;
 use store::DraftAnchor;
 
-use crate::activity_bar::{self, ShowMerges, ShowRemotes};
+use crate::activity_bar::{self, ShowIssues, ShowMerges, ShowRemotes};
 use crate::appearance;
 use crate::commands::{self, Group};
+use crate::issues::panel::IssuePanel;
+use crate::issues::{IssueKey, Issues, IssuesEvent};
 use crate::layout;
 use crate::machines::Machine;
 use crate::model::{ForgeKind, PrKey};
@@ -213,6 +215,24 @@ impl Shell {
         .detach();
         if let Some(subscriptions) = Subscriptions::global(cx) {
             cx.observe(&subscriptions, |_, _, cx| cx.notify()).detach();
+        }
+        if let Some(issues) = Issues::try_global(cx) {
+            cx.observe(&issues, |_, _, cx| cx.notify()).detach();
+            cx.subscribe_in(
+                &issues,
+                window,
+                |this: &mut Self, _, event: &IssuesEvent, window, cx| match event {
+                    IssuesEvent::Show {
+                        key,
+                        replace,
+                        beside,
+                    } => this.show_issue(key, replace.as_ref(), *beside, window, cx),
+                    IssuesEvent::ClosePanel(id) => {
+                        this.close_panel(PanelId::from(*id), window, cx);
+                    }
+                },
+            )
+            .detach();
         }
         if let Some(terminals) = Terminals::global(cx) {
             cx.subscribe_in(
@@ -423,6 +443,86 @@ impl Shell {
         cx.notify();
     }
 
+    /// Brings `key`'s tab forward, building it in the group of the last
+    /// tab shown when it has none; a preview it `replace`s closes and the
+    /// new tab takes its place.
+    fn show_issue(
+        &mut self,
+        key: &IssueKey,
+        replace: Option<&IssueKey>,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(issues) = Issues::try_global(cx) else {
+            return;
+        };
+        let existing = issues
+            .read(cx)
+            .panel_of(key)
+            .map(PanelId::from)
+            .filter(|id| self.dock.read(cx).panel(*id).is_some());
+        let replaced_ids: Vec<PanelId> = replace
+            .map(|old| {
+                issues
+                    .read(cx)
+                    .panels()
+                    .iter()
+                    .filter(|(_, shown)| shown == old)
+                    .map(|(id, _)| PanelId::from(*id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let id = match existing {
+            Some(id) => {
+                if beside {
+                    self.place_beside(id, window, cx);
+                }
+                id
+            }
+            None => {
+                let handle = tab_handle(IssuePanel::new(key.clone(), window, cx));
+                let id = handle.panel_id(cx);
+                let replaced = replaced_ids.iter().find_map(|old| self.place_of(*old, cx));
+                let main = self
+                    .last_pr_panel
+                    .and_then(|panel| self.place_of(panel, cx));
+                self.dock.update(cx, |dock, cx| {
+                    dock.add_panel_view(handle, DockPlacement::Center, None, window, cx);
+                });
+                let target = if beside {
+                    main.map(|(node, _)| InsertTarget::Split {
+                        node,
+                        placement: Placement::Right,
+                        size: None,
+                    })
+                } else {
+                    replaced
+                        .map(|(node, ix)| (node, Some(ix)))
+                        .or(main.map(|(node, _)| (node, None)))
+                        .map(|(node, ix)| InsertTarget::Tabs {
+                            node,
+                            ix,
+                            activate: true,
+                        })
+                };
+                if let Some(target) = target {
+                    self.dock
+                        .update(cx, |dock, cx| dock.move_panel(id, target, window, cx));
+                }
+                id
+            }
+        };
+        for old in replaced_ids {
+            self.close_panel(old, window, cx);
+        }
+        self.dock
+            .update(cx, |dock, cx| dock.select_panel(id, window, cx));
+        self.last_shown = Some(id);
+        self.last_pr_panel = Some(id);
+        cx.notify();
+    }
+
     /// The main area's tab group holding `panel`, and its index there.
     fn place_of(&self, panel: PanelId, cx: &App) -> Option<(NodeId, usize)> {
         let place = tab_menu::place_of(self.dock.read(cx), panel)?;
@@ -550,6 +650,8 @@ impl Shell {
             } else if let Ok(panel) = view.clone().downcast::<LogPanel>() {
                 dock.remove_panel(panel, window, cx);
             } else if let Ok(panel) = view.clone().downcast::<SettingsPanel>() {
+                dock.remove_panel(panel, window, cx);
+            } else if let Ok(panel) = view.clone().downcast::<IssuePanel>() {
                 dock.remove_panel(panel, window, cx);
             } else if let Ok(panel) = view.downcast::<TerminalPanel>() {
                 dock.remove_panel(panel, window, cx);
@@ -1326,11 +1428,11 @@ impl Shell {
     }
 
     /// What takes the keys when the sidebar does: the inbox in Merges, the
-    /// first section in Remotes.
+    /// first section in the other views.
     fn sidebar_focus(&self, cx: &App) -> FocusHandle {
         match self.view {
             View::Merges => self.sidebar.focus_handle(cx),
-            View::Remotes => sidebar_panels::sidebar_sections(self.dock.read(cx))
+            View::Issues | View::Remotes => sidebar_panels::sidebar_sections(self.dock.read(cx))
                 .first()
                 .map_or_else(|| self.focus.clone(), |panel| panel.focus_handle(cx)),
         }
@@ -1813,6 +1915,9 @@ impl Render for Shell {
             view: self.view,
             open: self.is_sidebar_open(cx),
             awaiting: self.session.read(cx).awaiting_review(),
+            assigned: Issues::try_global(cx)
+                .map(|issues| issues.read(cx).inbox().assigned())
+                .unwrap_or_default(),
         }
         .render(cx);
 
@@ -1833,6 +1938,9 @@ impl Render for Shell {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(|this, _: &ShowMerges, window, cx| {
                 this.show_view(View::Merges, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowIssues, window, cx| {
+                this.show_view(View::Issues, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowRemotes, window, cx| {
                 this.show_view(View::Remotes, window, cx);

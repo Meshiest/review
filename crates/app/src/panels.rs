@@ -15,6 +15,7 @@ use gpui_kit::component::{Icon, h_flex};
 
 pub use crate::conversation::ConversationPanel;
 pub use crate::diff_panel::{DIFF_KEY_CONTEXT, DiffPanel};
+use crate::issues::panel::{self as issue_panel, ISSUE, IssuePanel};
 pub use crate::log_panel::LogPanel;
 use crate::model::{PrKey, PrNumber, RepoRef};
 use crate::session::{OpenPr, PanelEntry, Session};
@@ -75,6 +76,13 @@ pub fn register(cx: &mut App) {
     });
     register_panel(cx, LOG, |_, window, cx| {
         tab_handle(LogPanel::new(window, cx))
+    });
+    register_panel(cx, ISSUE, |build, window, cx| {
+        // A tab saved without its issue shows that it has none.
+        let key = issue_panel::restore(build.info()).unwrap_or_else(|| {
+            crate::issues::IssueKey::new(RepoRef::new("", "", ""), forge::model::IssueNumber(0))
+        });
+        tab_handle(IssuePanel::new(key, window, cx))
     });
     crate::settings_panel::register(cx);
     crate::sidebar_panels::register(cx);

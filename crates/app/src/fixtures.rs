@@ -22,6 +22,8 @@ use crate::model::{
 };
 use crate::session::{ForgeState, ForgeStatus};
 
+pub mod issues;
+
 const ME: &str = "cora";
 
 const API: usize = 0;
@@ -37,6 +39,18 @@ fn repo_of(ix: usize) -> (ForgeKind, RepoRef) {
             RepoRef::new("forgejo.example.com", "cora", "review"),
         ),
     }
+}
+
+/// The fixture repositories, in the inbox's order.
+#[must_use]
+pub fn repos() -> [RepoRef; 3] {
+    [REVIEW, API, WEB].map(|ix| repo_of(ix).1)
+}
+
+/// A fixture person, with a built-in avatar.
+#[must_use]
+pub fn fixture_user(login: &str) -> User {
+    user(login)
 }
 
 /// The three fixture forges, signed in as the fixture user.
@@ -485,7 +499,7 @@ fn specs() -> Vec<Spec> {
             ci: Fail,
             review: Draft,
             minutes_ago: 9,
-            description: "Side-by-side layout with aligned rows and a shared scroll position.\n\nStacked on #40. Windows tests fail on the row-height rounding; looking at it.",
+            description: "Side-by-side layout with aligned rows and a shared scroll position.\n\nStacked on #40. Closes #34. Windows tests fail on the row-height rounding (#33); looking at it.",
             files: vec![
                 file("crates/diff_view/src/split.rs", Added, 302, 0),
                 file("crates/diff_view/src/unified.rs", Modified, 28, 14),
@@ -1006,6 +1020,13 @@ const COMMIT_TITLES: [&str; 6] = [
     "Split the parser out of the loader",
 ];
 
+/// Commit titles that refer to fixture issues: pull request, position
+/// (newest first) and title.
+const REFERRING_COMMITS: &[(u64, usize, &str)] = &[
+    (41, 0, "Round row heights once for both sides (#33)"),
+    (41, 1, "Align the rows of the split view, part of #34"),
+];
+
 /// A fixture pull request's commits, newest first: two to five, the newest
 /// at its head, and a merge of the base branch among the longer ones.
 pub fn commits(pr: &PullRequest) -> Vec<PrCommit> {
@@ -1022,7 +1043,12 @@ pub fn commits(pr: &PullRequest) -> Vec<PrCommit> {
     (0..count)
         .map(|ix| {
             let merge = count >= 4 && ix == 1;
-            let title = if merge {
+            let referring = REFERRING_COMMITS
+                .iter()
+                .find(|(n, at, _)| *n == number && *at == ix);
+            let title = if let Some((_, _, title)) = referring {
+                (*title).to_owned()
+            } else if merge {
                 format!("Merge branch '{}' into {}", pr.base, pr.head)
             } else {
                 COMMIT_TITLES[(number as usize + ix) % COMMIT_TITLES.len()].to_owned()

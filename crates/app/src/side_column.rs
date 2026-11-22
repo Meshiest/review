@@ -3,7 +3,12 @@
 //! the milestone, with pickers that request and remove reviewers, assign
 //! people and toggle labels. Writes go through the session (see
 //! [`crate::people`]) and patch the pull request in place; a failure shows
-//! under its section.
+//! under its section. An issue's tab shows the same column without the
+//! reviewers, its writes going through [`crate::issues`].
+//!
+//! Under them, the linked issues and pull requests by how they are linked
+//! (the ones a pull request closes, an issue's parent, what blocks it, ...),
+//! each a row that opens it here.
 //!
 //! The people picker searches the repository's collaborators as the user
 //! types, after a short pause; the label picker lists the repository's
@@ -12,7 +17,10 @@
 use std::time::Duration;
 
 use forge::Capabilities;
-use forge::model::{AccountKind, ForgeKind, Label, PullRequest, ReviewState, User};
+use forge::model::{
+    AccountKind, ForgeKind, IssueLink, IssueLinkKind, ItemKind, ItemState, Label, Milestone,
+    RepoRef, ReviewState, Reviewer, User,
+};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
@@ -23,6 +31,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use theme::Theme;
 
+use crate::issues::{IssueKey, Issues};
 use crate::lifecycle::Load;
 use crate::model::PrKey;
 use crate::people::{Field, PeopleState, PeopleWrite, matches, review_request_blocked};
@@ -83,9 +92,25 @@ fn review_style(t: &Theme, state: ReviewState) -> (&'static str, IconName, gpui:
     }
 }
 
+/// What the column shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Subject {
+    Pr(PrKey),
+    Issue(IssueKey),
+}
+
+impl Subject {
+    fn repo(&self) -> &RepoRef {
+        match self {
+            Self::Pr(key) => &key.repo,
+            Self::Issue(key) => &key.repo,
+        }
+    }
+}
+
 pub struct SideColumn {
     session: Entity<Session>,
-    pr: Option<PrKey>,
+    subject: Option<Subject>,
     picker: Option<Field>,
     search: Entity<InputState>,
     /// The query `people` answers.
@@ -107,11 +132,17 @@ impl SideColumn {
                 this.search_changed(query, cx);
             }
         });
-        let observed = cx.observe(&session, |_: &mut Self, _, cx| cx.notify());
+        let mut subscriptions = vec![
+            typed,
+            cx.observe(&session, |_: &mut Self, _, cx| cx.notify()),
+        ];
+        if let Some(issues) = Issues::try_global(cx) {
+            subscriptions.push(cx.observe(&issues, |_: &mut Self, _, cx| cx.notify()));
+        }
         let picker = cx.try_global::<DemoPicker>().and_then(|demo| demo.0);
         Self {
             session,
-            pr: None,
+            subject: None,
             picker,
             search,
             query: String::new(),
@@ -119,17 +150,29 @@ impl SideColumn {
             labels: Load::Idle,
             search_task: None,
             labels_task: None,
-            _subscriptions: vec![typed, observed],
+            _subscriptions: subscriptions,
         }
     }
 
     /// Shows `pr` from now on; an open picker closes when it changes.
     pub fn bind(&mut self, pr: &PrKey, cx: &mut Context<Self>) {
-        if self.pr.as_ref() == Some(pr) {
+        if let Some(issues) = Issues::try_global(cx) {
+            issues.update(cx, |issues, cx| issues.ensure_pr_links(pr, cx));
+        }
+        self.bind_subject(Subject::Pr(pr.clone()), cx);
+    }
+
+    /// Shows the issue `key` from now on.
+    pub fn bind_issue(&mut self, key: &IssueKey, cx: &mut Context<Self>) {
+        self.bind_subject(Subject::Issue(key.clone()), cx);
+    }
+
+    fn bind_subject(&mut self, subject: Subject, cx: &mut Context<Self>) {
+        if self.subject.as_ref() == Some(&subject) {
             return;
         }
-        let first = self.pr.is_none();
-        self.pr = Some(pr.clone());
+        let first = self.subject.is_none();
+        self.subject = Some(subject);
         self.people = Load::Idle;
         self.labels = Load::Idle;
         self.query.clear();
@@ -196,7 +239,7 @@ impl SideColumn {
     /// Asks for the collaborators matching `query`: the forge's search, or
     /// the fixture people.
     fn search_now(&mut self, query: String, cx: &mut Context<Self>) {
-        let Some(key) = self.pr.clone() else {
+        let Some(key) = self.subject.clone() else {
             return;
         };
         self.query.clone_from(&query);
@@ -212,16 +255,16 @@ impl SideColumn {
         };
         self.people = Load::Loading;
         cx.notify();
-        let repo = key.repo.clone();
+        let repo = key.repo().clone();
         let asked = query.clone();
-        let call = services.forge(&key.repo.host, move |forge| async move {
+        let call = services.forge(&key.repo().host, move |forge| async move {
             forge.collaborators(&repo, &asked).await
         });
         self.search_task = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
                 // An answer to an older query is dropped.
-                if this.query == query && this.pr.as_ref() == Some(&key) {
+                if this.query == query && this.subject.as_ref() == Some(&key) {
                     this.people = loaded(result);
                     cx.notify();
                 }
@@ -231,7 +274,7 @@ impl SideColumn {
     }
 
     fn load_labels(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.pr.clone() else {
+        let Some(key) = self.subject.clone() else {
             return;
         };
         if matches!(self.labels, Load::Ready(_) | Load::Loading) {
@@ -244,14 +287,14 @@ impl SideColumn {
             return;
         };
         self.labels = Load::Loading;
-        let repo = key.repo.clone();
-        let call = services.forge(&key.repo.host, move |forge| async move {
+        let repo = key.repo().clone();
+        let call = services.forge(&key.repo().host, move |forge| async move {
             forge.labels(&repo).await
         });
         self.labels_task = Some(cx.spawn(async move |this, cx| {
             let result = call.await;
             this.update(cx, |this, cx| {
-                if this.pr.as_ref() == Some(&key) {
+                if this.subject.as_ref() == Some(&key) {
                     this.labels = loaded(result);
                     cx.notify();
                 }
@@ -261,11 +304,17 @@ impl SideColumn {
     }
 
     fn write(&self, write: PeopleWrite, cx: &mut App) {
-        let Some(key) = self.pr.clone() else {
-            return;
-        };
-        self.session
-            .update(cx, |session, cx| session.people_write(&key, write, cx));
+        match self.subject.clone() {
+            Some(Subject::Pr(key)) => self
+                .session
+                .update(cx, |session, cx| session.people_write(&key, write, cx)),
+            Some(Subject::Issue(key)) => {
+                if let Some(issues) = Issues::try_global(cx) {
+                    issues.update(cx, |issues, cx| issues.people_write(&key, write, cx));
+                }
+            }
+            None => {}
+        }
     }
 }
 
@@ -277,25 +326,63 @@ fn loaded<T>(result: forge::Result<T>) -> Load<T> {
     }
 }
 
-/// What a render needs from the session.
+/// What a render needs from the session, or from the issues.
 struct Facts {
-    pr: PullRequest,
+    repo: RepoRef,
+    author: String,
+    /// `None` for an issue, which has no reviewers.
+    reviewers: Option<Vec<Reviewer>>,
+    assignees: Vec<User>,
+    labels: Vec<Label>,
+    milestone: Option<Milestone>,
     forge: ForgeKind,
     caps: Capabilities,
     state: PeopleState,
+    /// `None` until asked for.
+    links: Option<Load<Vec<IssueLink>>>,
 }
 
 impl SideColumn {
     fn facts(&self, cx: &App) -> Option<Facts> {
-        let key = self.pr.as_ref()?;
-        let session = self.session.read(cx);
-        let open = session.pr(key)?;
-        Some(Facts {
-            pr: open.forge_pr()?.clone(),
-            forge: open.pr.forge,
-            caps: session.capabilities_for(key)?,
-            state: open.people.clone(),
-        })
+        match self.subject.as_ref()? {
+            Subject::Pr(key) => {
+                let session = self.session.read(cx);
+                let open = session.pr(key)?;
+                let pr = open.forge_pr()?;
+                let links = Issues::try_global(cx)
+                    .and_then(|issues| issues.read(cx).pr_links(key).cloned());
+                Some(Facts {
+                    repo: pr.repo.clone(),
+                    author: pr.author.login.clone(),
+                    reviewers: Some(pr.reviewers.clone()),
+                    assignees: pr.assignees.clone(),
+                    labels: pr.labels.clone(),
+                    milestone: pr.milestone.clone(),
+                    forge: open.pr.forge,
+                    caps: session.capabilities_for(key)?,
+                    state: open.people.clone(),
+                    links,
+                })
+            }
+            Subject::Issue(key) => {
+                let issues = Issues::try_global(cx)?;
+                let issues = issues.read(cx);
+                let open = issues.get(key)?;
+                let issue = open.issue.ready()?;
+                Some(Facts {
+                    repo: issue.repo.clone(),
+                    author: issue.author.login.clone(),
+                    reviewers: None,
+                    assignees: issue.assignees.clone(),
+                    labels: issue.labels.clone(),
+                    milestone: issue.milestone.clone(),
+                    forge: open.forge,
+                    caps: issues.capabilities(key, cx),
+                    state: open.people.clone(),
+                    links: Some(open.links.clone()),
+                })
+            }
+        }
     }
 
     /// A section: its title with the picker button, its body, and its error.
@@ -375,11 +462,16 @@ impl SideColumn {
             .into_any_element()
     }
 
-    fn reviewers(&self, facts: &Facts, cx: &mut Context<Self>) -> AnyElement {
+    fn reviewers(
+        &self,
+        reviewers: &[Reviewer],
+        facts: &Facts,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = ui::theme(cx);
         let c = &t.colors;
-        let host = facts.pr.repo.host.clone();
-        if facts.pr.reviewers.is_empty() {
+        let host = facts.repo.host.clone();
+        if reviewers.is_empty() {
             return div()
                 .small(&t)
                 .text_color(c.text_muted)
@@ -388,7 +480,7 @@ impl SideColumn {
         }
         v_flex()
             .gap(px(4.0))
-            .children(facts.pr.reviewers.iter().map(|reviewer| {
+            .children(reviewers.iter().map(|reviewer| {
                 let (words, icon, color) = review_style(&t, reviewer.state);
                 let user = reviewer.user.clone();
                 let login = user.login.clone();
@@ -454,8 +546,8 @@ impl SideColumn {
     fn assignees(&self, facts: &Facts, cx: &mut Context<Self>) -> AnyElement {
         let t = ui::theme(cx);
         let c = &t.colors;
-        let host = facts.pr.repo.host.clone();
-        if facts.pr.assignees.is_empty() {
+        let host = facts.repo.host.clone();
+        if facts.assignees.is_empty() {
             return div()
                 .small(&t)
                 .text_color(c.text_muted)
@@ -464,7 +556,7 @@ impl SideColumn {
         }
         v_flex()
             .gap(px(4.0))
-            .children(facts.pr.assignees.iter().map(|user| {
+            .children(facts.assignees.iter().map(|user| {
                 let login = user.login.clone();
                 let selector = format!("assignee-{login}");
                 h_flex()
@@ -487,7 +579,7 @@ impl SideColumn {
 
     fn labels_body(&self, facts: &Facts, cx: &mut Context<Self>) -> AnyElement {
         let t = ui::theme(cx);
-        if facts.pr.labels.is_empty() {
+        if facts.labels.is_empty() {
             return div()
                 .small(&t)
                 .text_color(t.colors.text_muted)
@@ -497,7 +589,7 @@ impl SideColumn {
         h_flex()
             .flex_wrap()
             .gap(px(4.0))
-            .children(facts.pr.labels.iter().map(|label| {
+            .children(facts.labels.iter().map(|label| {
                 let name = label.name.clone();
                 ui::label_chip(cx, label.name.clone(), label.color.as_deref())
                     .debug_selector(move || format!("label-{name}"))
@@ -626,15 +718,14 @@ impl SideColumn {
                 )];
             }
         };
-        let host = facts.pr.repo.host.clone();
+        let host = facts.repo.host.clone();
         let chosen = |user: &User| match field {
             Field::Reviewers => facts
-                .pr
                 .reviewers
                 .iter()
+                .flatten()
                 .any(|r| r.user.login.eq_ignore_ascii_case(&user.login)),
             _ => facts
-                .pr
                 .assignees
                 .iter()
                 .any(|a| a.login.eq_ignore_ascii_case(&user.login)),
@@ -646,8 +737,7 @@ impl SideColumn {
                 kind: AccountKind::Team,
                 ..User::new(self.query.trim())
             };
-            let blocked =
-                review_request_blocked(&team, &facts.pr.author.login, &facts.caps, facts.forge);
+            let blocked = review_request_blocked(&team, &facts.author, &facts.caps, facts.forge);
             let ask = team.clone();
             rows.push(Self::pick_row(
                 "pick-team".to_owned(),
@@ -668,14 +758,12 @@ impl SideColumn {
         for user in users {
             let on = chosen(&user);
             let blocked = (field == Field::Reviewers && !on)
-                .then(|| {
-                    review_request_blocked(&user, &facts.pr.author.login, &facts.caps, facts.forge)
-                })
+                .then(|| review_request_blocked(&user, &facts.author, &facts.caps, facts.forge))
                 .flatten();
             let lead = ui::avatar(cx, &host, &user, ui::avatar::ROW);
             let login: SharedString = user.login.clone().into();
             let detail = user.name.clone().map(SharedString::from);
-            let current = facts.pr.assignees.clone();
+            let current = facts.assignees.clone();
             let picked = user.clone();
             let on_pick = move |this: &mut Self, cx: &mut Context<Self>| {
                 let write = match (field, on) {
@@ -722,7 +810,7 @@ impl SideColumn {
             }
         };
         let query = self.query.trim().to_lowercase();
-        let current: Vec<String> = facts.pr.labels.iter().map(|l| l.name.clone()).collect();
+        let current: Vec<String> = facts.labels.iter().map(|l| l.name.clone()).collect();
         let shown: Vec<Label> = labels
             .into_iter()
             .filter(|label| query.is_empty() || label.name.to_lowercase().contains(&query))
@@ -783,10 +871,17 @@ impl Render for SideColumn {
         };
         let t = ui::theme(cx);
         let c = &t.colors;
-        let reviewers = self.reviewers(&facts, cx);
+        let reviewers = facts
+            .reviewers
+            .as_ref()
+            .map(|reviewers| self.reviewers(reviewers, &facts, cx));
         let assignees = self.assignees(&facts, cx);
         let labels = self.labels_body(&facts, cx);
-        let milestone = facts.pr.milestone.as_ref().map_or_else(
+        let links = facts
+            .links
+            .as_ref()
+            .map(|links| self.links(links, &facts, cx));
+        let milestone = facts.milestone.as_ref().map_or_else(
             || {
                 div()
                     .text_color(c.text_muted)
@@ -811,7 +906,7 @@ impl Render for SideColumn {
             .debug_selector(|| "people-column".into())
             .w_full()
             .gap(px(12.0))
-            .child(self.section(Field::Reviewers, reviewers, &facts, cx))
+            .children(reviewers.map(|body| self.section(Field::Reviewers, body, &facts, cx)))
             .child(self.section(Field::Assignees, assignees, &facts, cx))
             .child(self.section(Field::Labels, labels, &facts, cx))
             .child(
@@ -827,6 +922,183 @@ impl Render for SideColumn {
                     )
                     .child(milestone),
             )
+            .children(links)
             .into_any_element()
+    }
+}
+
+/// The title of a group of links, read from the side of the pull request
+/// or issue the column shows.
+fn link_title(kind: IssueLinkKind) -> &'static str {
+    match kind {
+        IssueLinkKind::Parent => "Parent",
+        IssueLinkKind::Child => "Sub-issues",
+        IssueLinkKind::Blocks => "Blocks",
+        IssueLinkKind::BlockedBy => "Blocked by",
+        IssueLinkKind::Relates => "Related",
+        IssueLinkKind::Closes => "Closes",
+        IssueLinkKind::ClosedBy => "Closed by",
+        IssueLinkKind::Mentioned => "Mentioned",
+    }
+}
+
+/// The icon and color of a linked item's state, as forges draw them.
+pub fn item_style(t: &Theme, kind: ItemKind, state: ItemState) -> (IconName, gpui::Hsla) {
+    let c = &t.colors;
+    match (kind, state) {
+        (ItemKind::Issue, ItemState::Closed) => (IconName::CircleCheck, c.accent_fg),
+        (ItemKind::Issue, _) => (IconName::CircleDot, c.ok),
+        (ItemKind::PullRequest, ItemState::Draft) => (IconName::GitPullRequestDraft, c.text_muted),
+        (ItemKind::PullRequest, ItemState::Merged) => (IconName::GitMerge, c.accent_fg),
+        (ItemKind::PullRequest, ItemState::Closed) => (IconName::GitPullRequestClosed, c.danger),
+        (ItemKind::PullRequest, ItemState::Open) => (IconName::GitPullRequest, c.ok),
+    }
+}
+
+impl SideColumn {
+    /// The linked issues and pull requests, grouped by how they are linked,
+    /// in the kinds' order. A row opens its item here.
+    fn links(
+        &self,
+        links: &Load<Vec<IssueLink>>,
+        facts: &Facts,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = ui::theme(cx);
+        let c = &t.colors;
+        let title = match self.subject {
+            Some(Subject::Pr(_)) => "Linked issues",
+            _ => "Linked",
+        };
+        let body = match links {
+            Load::Ready(links) if links.is_empty() => div()
+                .text_color(c.text_muted)
+                .child("None yet")
+                .into_any_element(),
+            Load::Ready(links) => {
+                let mut groups: Vec<(IssueLinkKind, Vec<&IssueLink>)> = Vec::new();
+                for link in links {
+                    match groups.iter_mut().find(|(kind, _)| *kind == link.kind) {
+                        Some((_, group)) => group.push(link),
+                        None => groups.push((link.kind, vec![link])),
+                    }
+                }
+                groups.sort_by_key(|(kind, _)| *kind);
+                v_flex()
+                    .gap(px(8.0))
+                    .children(groups.into_iter().map(|(kind, group)| {
+                        v_flex()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .tiny(&t)
+                                    .text_color(c.text_muted)
+                                    .child(link_title(kind)),
+                            )
+                            .children(group.into_iter().map(|link| link_row(link, facts, cx)))
+                    }))
+                    .into_any_element()
+            }
+            Load::Idle | Load::Loading => div()
+                .text_color(c.text_muted)
+                .child("Loading")
+                .into_any_element(),
+            Load::Unsupported => div()
+                .text_color(c.text_muted)
+                .child(format!("{} has no links here", facts.forge.label()))
+                .into_any_element(),
+            Load::Failed(error) => div()
+                .text_color(c.danger)
+                .child(format!("Not read: {error}"))
+                .into_any_element(),
+        };
+        v_flex()
+            .debug_selector(|| "side-links".into())
+            .gap(px(6.0))
+            .pt(px(12.0))
+            .border_t_1()
+            .border_color(c.border)
+            .small(&t)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.text_secondary)
+                    .child(title),
+            )
+            .child(body)
+            .into_any_element()
+    }
+}
+
+/// One linked item: its state icon, number and title. A click opens it in
+/// the app (an issue in its tab, a pull request in its Conversation).
+fn link_row(link: &IssueLink, facts: &Facts, cx: &App) -> AnyElement {
+    let t = ui::theme(cx);
+    let c = &t.colors;
+    let hover = c.hover;
+    let item = link.target.item.clone();
+    let (icon, color) = item_style(&t, item.kind, link.target.state);
+    let sigil = match (item.kind, facts.forge) {
+        (ItemKind::PullRequest, forge) => forge.sigil(),
+        (ItemKind::Issue, _) => '#',
+    };
+    // Another repository's item says which.
+    let reference = if item.repo.same_as(&facts.repo) {
+        format!("{sigil}{}", item.number)
+    } else {
+        format!("{}{sigil}{}", item.repo.path(), item.number)
+    };
+    let selector = format!("link-{}-{}", link_selector(link.kind), item.number);
+    let web = link.target.web_url.clone();
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .gap(px(6.0))
+        .px(px(4.0))
+        .py(px(2.0))
+        .mx(px(-4.0))
+        .rounded(t.radius.sm)
+        .items_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_click(move |_, _, cx| {
+            crate::issues::open_reference(
+                item.repo.clone(),
+                item.number,
+                Some(item.kind),
+                web.clone(),
+                cx,
+            );
+        })
+        .child(Icon::new(icon).size(px(13.0)).text_color(color))
+        .child(
+            div()
+                .flex_none()
+                .mono(&t)
+                .text_color(c.text_secondary)
+                .child(reference),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(c.text)
+                .child(link.target.title.clone()),
+        )
+        .into_any_element()
+}
+
+/// A link kind in a row's selector: `closes`, `blocked-by`.
+fn link_selector(kind: IssueLinkKind) -> &'static str {
+    match kind {
+        IssueLinkKind::Parent => "parent",
+        IssueLinkKind::Child => "child",
+        IssueLinkKind::Blocks => "blocks",
+        IssueLinkKind::BlockedBy => "blocked-by",
+        IssueLinkKind::Relates => "relates",
+        IssueLinkKind::Closes => "closes",
+        IssueLinkKind::ClosedBy => "closed-by",
+        IssueLinkKind::Mentioned => "mentioned",
     }
 }

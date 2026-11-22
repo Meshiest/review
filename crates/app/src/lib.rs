@@ -28,6 +28,7 @@ pub mod fixtures;
 pub mod forge_sink;
 pub mod gutter;
 pub mod inbox;
+pub mod issues;
 pub mod launch;
 pub mod layout;
 pub mod lifecycle;
@@ -274,6 +275,9 @@ fn bind_keys(cx: &mut App) {
             activity_bar::ShowRemotes,
             Some(shell::KEY_CONTEXT),
         ),
+        // Without a context, as gpui-component binds its inspector in debug
+        // builds: bound after it, this one wins.
+        KeyBinding::new("ctrl-shift-i", activity_bar::ShowIssues, None),
         KeyBinding::new("ctrl-w", CloseTab, Some(SHELL_KEYS)),
         // Window-wide, terminals and text boxes included: no terminal program
         // or text field needs Ctrl+Tab.
@@ -348,6 +352,7 @@ pub fn init(cx: &mut App, setup: &Setup) {
         session
     };
     subscriptions::Subscriptions::install(session.clone(), cx);
+    issues::Issues::install(setup.fixtures, cx);
     terminals::Terminals::install(setup.fixtures, cx);
     let storage = workspaces::storage(setup.fixtures, setup.settings_path.as_deref());
     let workspaces = workspaces::Workspaces::install(storage, cx);
