@@ -11,6 +11,7 @@ use app::live::{BootPaths, EarlyBoot};
 use app::scenario::{self, Scenario};
 use app::session::Session;
 use app::shell::Shell;
+use app::sidebar_panels::View;
 use app::startup::{RunFiles, RunFlags, UserDirs};
 use app::{OpenTarget, Setup, assets, layout, new_dock, window_options};
 use gpui::{App, AppContext as _};
@@ -58,6 +59,9 @@ struct Args {
     settings: Option<std::path::PathBuf>,
     /// Open the settings panel once the window is up.
     open_settings: bool,
+    /// Show this sidebar view once the window is up: `merges` or `remotes`.
+    /// The view already shown stays as it is.
+    view: Option<View>,
     /// With `--fixtures`, keep drafts and the pending review in this
     /// database instead of memory.
     store: Option<std::path::PathBuf>,
@@ -135,6 +139,17 @@ impl Args {
                 "--demo-font-picker" => args.demo_font_picker = true,
                 "--fixtures" => args.fixtures = true,
                 "--open-settings" => args.open_settings = true,
+                "--view" => {
+                    let name = value("--view")?;
+                    args.view = Some(
+                        View::ALL
+                            .into_iter()
+                            .find(|view| view.name().eq_ignore_ascii_case(&name))
+                            .ok_or_else(|| {
+                                format!("--view: unknown view {name}, expected merges or remotes")
+                            })?,
+                    );
+                }
                 "--store" => args.store = Some(value("--store")?.into()),
                 "--layout-file" => args.layout_file = Some(value("--layout-file")?.into()),
                 "--data-dir" => args.data_dir = Some(value("--data-dir")?.into()),
@@ -342,6 +357,7 @@ fn main() {
             cx.set_global(app::side_column::DemoPicker(args.demo_picker));
             let report_launch = args.report_launch;
             let open_settings = args.open_settings || args.demo_font_picker;
+            let view = args.view;
             let demo_font_picker = args.demo_font_picker;
             let demo_inbox = args.demo_inbox;
             let demo_sections = args.demo_sections;
@@ -378,6 +394,13 @@ fn main() {
                         }
                         if demo_merge {
                             cx.defer_in(window, |_, _, cx| app::demo_merge(cx));
+                        }
+                        if let Some(view) = view {
+                            cx.defer_in(window, move |shell, window, cx| {
+                                if shell.view() != view {
+                                    shell.show_view(view, window, cx);
+                                }
+                            });
                         }
                         if open_settings {
                             cx.defer_in(window, |shell, window, cx| {

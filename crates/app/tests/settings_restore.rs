@@ -66,6 +66,9 @@ fn changed() -> Settings {
             split_ratio: Some(0.4),
             collapse_viewed: false,
         },
+        remotes: app::settings::RemotesSettings {
+            hidden_hosts: vec!["devbox".into()],
+        },
     }
 }
 

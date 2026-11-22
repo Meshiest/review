@@ -3,12 +3,13 @@
 //! shows the sidebar; the cog opens the settings; Merges counts the reviews
 //! waiting. Remotes lists the workspaces and the machines, with each one's
 //! terminals; a hidden host leaves the list (not the picker) until "Show
-//! hidden hosts" brings it back, and `config.toml` keeps it hidden.
+//! hidden hosts" brings it back, and `settings.toml` keeps it hidden.
 
 use std::time::Duration;
 
-use app::config::{Config, WorkspaceEntry};
+use app::config::WorkspaceEntry;
 use app::layout;
+use app::settings::Settings;
 use app::settings_panel::SettingsPanel;
 use app::sidebar_panels::{Section, SectionPanel, View, beside_inbox};
 use app::tab_menu::{self, TabAction};
@@ -248,11 +249,11 @@ fn remotes_lists_the_workspaces_and_the_machines(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_hidden_host_leaves_the_list_until_shown_again(cx: &mut TestAppContext) {
     let scratch = Scratch::new("hidden-hosts");
-    let config = scratch.join("config.toml");
+    let settings = scratch.join("settings.toml");
     let mut shell = open_shell(
         cx,
         Options {
-            settings: Some(scratch.join("settings.toml")),
+            settings: Some(settings.clone()),
             ..Options::default()
         },
     );
@@ -266,14 +267,16 @@ fn a_hidden_host_leaves_the_list_until_shown_again(cx: &mut TestAppContext) {
     shell.click("host-hide");
     assert!(!shell.drawn("host-row-buildbox"), "off the list");
     assert!(shell.drawn("host-row-mac-mini"));
-    let read = |config: &std::path::Path| {
-        std::fs::read_to_string(config)
+    let read = |settings: &std::path::Path| {
+        std::fs::read_to_string(settings)
             .ok()
-            .and_then(|text| Config::parse(&text).ok())
-            .map(|config| config.hidden_hosts)
+            .and_then(|text| Settings::parse(&text).ok())
+            .map(|settings| settings.remotes.hidden_hosts)
     };
-    shell.settle_until("the config to hide buildbox", |_| {
-        read(&config).is_some_and(|hidden| hidden == ["buildbox"])
+    // Past the settings' save debounce.
+    shell.advance(Duration::from_secs(1));
+    shell.settle_until("the settings to hide buildbox", |_| {
+        read(&settings).is_some_and(|hidden| hidden == ["buildbox"])
     });
     let picker: Vec<String> = shell.update(|_, cx| {
         let terminals = Terminals::global(cx).expect("terminals are installed");
@@ -302,8 +305,9 @@ fn a_hidden_host_leaves_the_list_until_shown_again(cx: &mut TestAppContext) {
     shell.update(|window, cx| tab_menu::run(TabAction::ShowHiddenHosts, hosts, window, cx));
     shell.settle();
     assert!(shell.drawn("host-row-buildbox"), "listed again");
-    shell.settle_until("the config to hide nothing", |_| {
-        read(&config).is_some_and(|hidden| hidden.is_empty())
+    shell.advance(Duration::from_secs(1));
+    shell.settle_until("the settings to hide nothing", |_| {
+        read(&settings).is_some_and(|hidden| hidden.is_empty())
     });
     let entry = shell.update(|_, cx| {
         tab_menu::entries(hosts, cx)

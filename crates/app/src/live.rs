@@ -295,10 +295,6 @@ fn install(session: Entity<Session>, started: Instant, boot: Boot, cx: &mut App)
         let entries = boot.config.workspaces.clone();
         workspaces.update(cx, |workspaces, cx| workspaces.loaded(entries, cx));
     }
-    if let Some(remotes) = crate::remotes::Remotes::global(cx) {
-        let hidden = boot.config.hidden_hosts.clone();
-        remotes.update(cx, |remotes, cx| remotes.loaded(hidden, cx));
-    }
     let services = Services::new(boot.config.clone(), boot.store, boot.hub, spawn);
     let notices = [boot.notice, appearance::loaded(cx, boot.startup)];
     let notice = notices

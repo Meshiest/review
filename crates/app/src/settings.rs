@@ -29,6 +29,7 @@ const HEADER: &str = "# review settings. The settings panel (Ctrl+,) writes this
                       #   [inbox] hidden_repos: \"host/owner/name\" of repositories the inbox hides;\n\
                       #     mark_seen_on_open, mark_reviewed_when_viewed, unread_first and\n\
                       #     dim_reviewed: the local review marks\n\
+                      #   [remotes] hidden_hosts: SSH hosts the sidebar's Remotes view hides\n\
                       #   [diff] collapse_viewed: false keeps viewed files open in the diff\n\
                       #   [interface_font] and [buffer_font]: family, size (px), line_height\n\
                       #   (whole px) and fallbacks\n\n";
@@ -118,6 +119,8 @@ pub struct Settings {
     pub conversation: ConversationSettings,
     #[serde(skip_serializing_if = "DiffSettings::is_default")]
     pub diff: DiffSettings,
+    #[serde(skip_serializing_if = "RemotesSettings::is_default")]
+    pub remotes: RemotesSettings,
 }
 
 /// The diff view's choices.
@@ -232,25 +235,57 @@ impl InboxSettings {
 
     #[must_use]
     pub fn is_hidden(&self, repo: &str) -> bool {
-        self.hidden_repos
-            .binary_search_by(|r| r.as_str().cmp(repo))
-            .is_ok()
+        sorted_contains(&self.hidden_repos, repo)
     }
 
     /// Hides or shows `repo`; returns whether that changed anything.
     pub fn set_hidden(&mut self, repo: &str, hidden: bool) -> bool {
-        match (
-            self.hidden_repos.binary_search_by(|r| r.as_str().cmp(repo)),
-            hidden,
-        ) {
-            (Err(at), true) => self.hidden_repos.insert(at, repo.to_owned()),
-            (Ok(at), false) => {
-                self.hidden_repos.remove(at);
-            }
-            _ => return false,
-        }
-        true
+        sorted_set(&mut self.hidden_repos, repo, hidden)
     }
+}
+
+/// What the sidebar's Remotes view shows. Hiding a host is display only:
+/// the machine picker still offers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RemotesSettings {
+    /// The SSH config's name of each hidden host, sorted.
+    pub hidden_hosts: Vec<String>,
+}
+
+impl RemotesSettings {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    #[must_use]
+    pub fn is_hidden(&self, host: &str) -> bool {
+        sorted_contains(&self.hidden_hosts, host)
+    }
+
+    /// Hides or shows `host`; returns whether that changed anything.
+    pub fn set_hidden(&mut self, host: &str, hidden: bool) -> bool {
+        sorted_set(&mut self.hidden_hosts, host, hidden)
+    }
+}
+
+fn sorted_contains(list: &[String], item: &str) -> bool {
+    list.binary_search_by(|other| other.as_str().cmp(item))
+        .is_ok()
+}
+
+/// Puts `item` into the sorted `list` or takes it out; returns whether that
+/// changed anything.
+fn sorted_set(list: &mut Vec<String>, item: &str, on: bool) -> bool {
+    match (list.binary_search_by(|other| other.as_str().cmp(item)), on) {
+        (Err(at), true) => list.insert(at, item.to_owned()),
+        (Ok(at), false) => {
+            list.remove(at);
+        }
+        _ => return false,
+    }
+    true
 }
 
 impl Default for Settings {
@@ -265,6 +300,7 @@ impl Default for Settings {
             inbox: InboxSettings::default(),
             conversation: ConversationSettings::default(),
             diff: DiffSettings::default(),
+            remotes: RemotesSettings::default(),
         }
     }
 }
@@ -344,8 +380,13 @@ impl Settings {
                 .map(|span| text[..span.start].matches('\n').count() + 1),
         })?;
         // Kept sorted and unique for the lookups; a hand edit may not be.
-        settings.inbox.hidden_repos.sort();
-        settings.inbox.hidden_repos.dedup();
+        for list in [
+            &mut settings.inbox.hidden_repos,
+            &mut settings.remotes.hidden_hosts,
+        ] {
+            list.sort();
+            list.dedup();
+        }
         settings
             .interface_font
             .check("interface_font")
@@ -633,6 +674,9 @@ mod tests {
                 split_ratio: Some(0.625),
                 collapse_viewed: false,
             },
+            remotes: RemotesSettings {
+                hidden_hosts: vec!["devbox".into()],
+            },
         };
         assert_eq!(Settings::parse(&settings.render()).unwrap(), settings);
         assert!(
@@ -717,6 +761,22 @@ hidden_repos = ["z/y/x", "a/b/c", "z/y/x"]
         assert_eq!(inbox.hidden_repos, ["a/b/c", "m/n/o", "z/y/x"]);
         assert!(inbox.set_hidden("a/b/c", false));
         assert_eq!(inbox.hidden_repos, ["m/n/o", "z/y/x"]);
+    }
+
+    #[test]
+    fn hidden_hosts_stay_sorted_and_unique() {
+        let text = "[remotes]\nhidden_hosts = [\"mac-mini\", \"devbox\", \"mac-mini\"]";
+        let mut remotes = Settings::parse(text).unwrap().remotes;
+        assert_eq!(remotes.hidden_hosts, ["devbox", "mac-mini"]);
+        assert!(remotes.is_hidden("mac-mini") && !remotes.is_hidden("buildbox"));
+        assert!(remotes.set_hidden("buildbox", true));
+        assert!(!remotes.set_hidden("buildbox", true), "already hidden");
+        assert_eq!(remotes.hidden_hosts, ["buildbox", "devbox", "mac-mini"]);
+        assert!(remotes.set_hidden("devbox", false));
+        assert!(!remotes.set_hidden("devbox", false), "already shown");
+        assert_eq!(remotes.hidden_hosts, ["buildbox", "mac-mini"]);
+        assert!(Settings::default().remotes.is_default());
+        assert!(Settings::parse("[remotes]\nhosts = []").is_err());
     }
 
     #[test]

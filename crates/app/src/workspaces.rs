@@ -110,19 +110,9 @@ pub fn storage(fixtures: bool, settings: Option<&Path>) -> Storage {
 /// # Errors
 /// If the file cannot be read or parsed.
 pub fn read_file(path: &Path) -> Result<Vec<WorkspaceEntry>, config::ConfigError> {
-    read_config(path).map(|config| config.workspaces)
-}
-
-/// The config at `path`, empty when it does not exist.
-///
-/// # Errors
-/// If the file cannot be read or parsed.
-pub fn read_config(path: &Path) -> Result<config::Config, config::ConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(config::Config::default());
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => {
             return Err(config::ConfigError::Io {
                 path: path.to_owned(),
@@ -130,10 +120,12 @@ pub fn read_config(path: &Path) -> Result<config::Config, config::ConfigError> {
             });
         }
     };
-    config::Config::parse(&text).map_err(|source| config::ConfigError::Parse {
-        path: path.to_owned(),
-        source: Box::new(source),
-    })
+    config::Config::parse(&text)
+        .map(|config| config.workspaces)
+        .map_err(|source| config::ConfigError::Parse {
+            path: path.to_owned(),
+            source: Box::new(source),
+        })
 }
 
 impl Workspaces {

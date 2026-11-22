@@ -109,14 +109,14 @@ template is `render` in [crates/app/src/config.rs](crates/app/src/config.rs).
   machine, the repository's directory there, an optional working directory,
   the command, the first prompt, and `allow_commands` (off by default). The
   settings page edits these.
-- `hidden_hosts`: SSH hosts the sidebar's Remotes view leaves out (its Hide);
-  the machine picker still lists them. A top-level key, above the tables.
 
 `settings.toml` beside it holds the theme, fonts, notification switches and
-inbox options, and is written by the settings panel (`Ctrl+,`). Theme files
-go in `themes/` beside it. The cache and app-owned repositories live in
-`review/` under the platform's local data directory unless `data_dir` says
-otherwise.
+inbox options, and is written by the settings panel (`Ctrl+,`). Its
+`[inbox] hidden_repos` lists the repositories the inbox hides, and
+`[remotes] hidden_hosts` the SSH hosts the sidebar's Remotes view leaves out
+(its Hide); the machine picker still lists those. Theme files go in
+`themes/` beside it. The cache and app-owned repositories live in `review/`
+under the platform's local data directory unless `data_dir` says otherwise.
 
 ## Development
 

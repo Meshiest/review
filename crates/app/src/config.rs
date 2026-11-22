@@ -213,10 +213,6 @@ impl WorkspaceEntry {
 pub struct Config {
     /// Where the cache and app-owned bare repositories live.
     pub data_dir: Option<PathBuf>,
-    /// SSH hosts the sidebar's Remotes view leaves out; the machine picker
-    /// still lists them.
-    #[serde(default)]
-    pub hidden_hosts: Vec<String>,
     #[serde(default)]
     pub forges: Vec<ForgeEntry>,
     #[serde(default)]
@@ -352,10 +348,6 @@ pub fn render(forges: &[ForgeEntry]) -> String {
          # Where the cache and app-owned bare repositories live. Default: the\n\
          # platform's local data dir, under `review`.\n\
          # data_dir = \"D:/review-data\"\n\
-         \n\
-         # Hosts of ~/.ssh/config the sidebar's Remotes view leaves out (its Hide);\n\
-         # the machine picker still lists them. Keep it above the [[tables]].\n\
-         # hidden_hosts = [\"devbox\"]\n\
          \n\
          # One [[forges]] per forge account.\n\
          #   kind       github, gitlab or forgejo\n\
@@ -519,61 +511,6 @@ fn with_workspaces(text: &str, workspaces: &[WorkspaceEntry]) -> Result<String, 
     }
     if tables.is_empty() {
         doc.remove("workspaces");
-    }
-    Ok(doc.to_string())
-}
-
-/// Sets `hidden_hosts` in the config at `path` to `hosts`, leaving the rest
-/// of the file as it was; none takes the key out. A missing file is created
-/// with just the key.
-///
-/// # Errors
-/// If the file cannot be read, does not parse, or cannot be written.
-pub fn save_hidden_hosts(path: &Path, hosts: &[String]) -> Result<(), ConfigError> {
-    let io_error = |source| ConfigError::Io {
-        path: path.to_owned(),
-        source,
-    };
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io_error(error)),
-    };
-    let edited = with_hidden_hosts(&text, hosts).map_err(|message| ConfigError::Edit {
-        path: path.to_owned(),
-        message,
-    })?;
-    if edited == text {
-        return Ok(());
-    }
-    write_atomic(path, &edited).map_err(io_error)
-}
-
-/// `text` with `hidden_hosts = hosts` at the top level, before any table.
-fn with_hidden_hosts(text: &str, hosts: &[String]) -> Result<String, String> {
-    use toml_edit::{Array, DocumentMut, value};
-
-    let mut doc: DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let unchanged = match doc.get("hidden_hosts") {
-        None => hosts.is_empty(),
-        Some(item) => item.as_array().is_some_and(|array| {
-            array
-                .iter()
-                .map(|host| host.as_str())
-                .eq(hosts.iter().map(|host| Some(host.as_str())))
-        }),
-    };
-    if unchanged {
-        // Its formatting and comments stay.
-        return Ok(text.to_owned());
-    }
-    if hosts.is_empty() {
-        doc.remove("hidden_hosts");
-    } else {
-        let array: Array = hosts.iter().map(String::as_str).collect();
-        doc["hidden_hosts"] = value(array);
     }
     Ok(doc.to_string())
 }
@@ -1211,49 +1148,6 @@ host = \"git.example.org\"
             Config::parse("[[forges]]\nkind = \"github\"\nhost = \"x.y\"\ntoken = \"t\"").is_err()
         );
         assert!(Config::parse("[[forges]]\nkind = \"bitbucket\"\nhost = \"x.y\"").is_err());
-    }
-
-    #[test]
-    fn hidden_hosts_round_trip_above_the_tables() {
-        let dir = scratch("hidden-hosts");
-        let path = dir.join("config.toml");
-        let mine = format!(
-            "{}\n# my machines\n[[machines]]\nhost = \"devbox\"\n",
-            render(&[github()])
-        );
-        std::fs::write(&path, &mine).unwrap();
-        assert!(Config::parse(&mine).unwrap().hidden_hosts.is_empty());
-
-        let hidden = vec!["devbox".to_owned(), "mac-mini".to_owned()];
-        save_hidden_hosts(&path, &hidden).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("# my machines"), "{text}");
-        let line = |start: &str| text.lines().position(|line| line.starts_with(start));
-        assert!(
-            line("hidden_hosts = ").expect("the key is written") < line("[[forges]]").unwrap(),
-            "a top-level key, not one of the last table's: {text}"
-        );
-        let back = Config::parse(&text).unwrap();
-        assert_eq!(back.hidden_hosts, hidden);
-        assert_eq!(back.forges, [github()], "the rest is as it was");
-        assert_eq!(back.machines.len(), 1);
-
-        save_hidden_hosts(&path, &hidden[1..]).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(Config::parse(&text).unwrap().hidden_hosts, ["mac-mini"]);
-
-        save_hidden_hosts(&path, &[]).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            !text.lines().any(|line| line.starts_with("hidden_hosts")),
-            "{text}"
-        );
-        assert!(Config::parse(&text).unwrap().hidden_hosts.is_empty());
-
-        let fresh = dir.join("fresh.toml");
-        save_hidden_hosts(&fresh, &hidden[..1]).unwrap();
-        let text = std::fs::read_to_string(&fresh).unwrap();
-        assert_eq!(Config::parse(&text).unwrap().hidden_hosts, ["devbox"]);
     }
 
     fn workspace(repo: &str, path: &str) -> WorkspaceEntry {

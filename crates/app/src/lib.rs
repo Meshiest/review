@@ -350,11 +350,10 @@ pub fn init(cx: &mut App, setup: &Setup) {
     subscriptions::Subscriptions::install(session.clone(), cx);
     terminals::Terminals::install(setup.fixtures, cx);
     let storage = workspaces::storage(setup.fixtures, setup.settings_path.as_deref());
-    let workspaces = workspaces::Workspaces::install(storage.clone(), cx);
-    let remotes = remotes::Remotes::install(storage, cx);
+    let workspaces = workspaces::Workspaces::install(storage, cx);
+    remotes::Remotes::install(cx);
     if setup.fixtures {
         workspaces.update(cx, workspaces::Workspaces::load_file_in_background);
-        remotes.update(cx, remotes::Remotes::load_file_in_background);
     }
     claude_review::AgentReview::install(setup.fixtures, cx);
     if setup.demo_composer {

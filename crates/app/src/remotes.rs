@@ -3,16 +3,15 @@
 //! hosts), each folding out to the terminals open on it.
 //!
 //! Hiding a host takes it off this list only; the machine picker still
-//! offers it. `hidden_hosts` in `config.toml` keeps the hidden ones, written
-//! off the main thread as the workspaces are; a fixtures run without a
-//! settings file keeps them in memory and writes nothing.
+//! offers it. `[remotes] hidden_hosts` in `settings.toml` keeps the hidden
+//! ones, saved as the other settings are.
 
 use std::collections::HashSet;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -24,8 +23,10 @@ use gpui_kit::component::{
 };
 use theme::Theme;
 
-use crate::config::{self, WorkspaceEntry};
+use crate::appearance::{self, Appearance};
+use crate::config::WorkspaceEntry;
 use crate::machines::Machine;
+use crate::settings::RemotesSettings;
 use crate::settings_panel::SettingsPanel;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
@@ -33,7 +34,7 @@ use crate::sidebar_panels::{Section, View};
 use crate::terminal_panel::TerminalPanel;
 use crate::terminals::{TerminalSpec, Terminals, Where};
 use crate::ui::TextExt as _;
-use crate::workspaces::{self, Storage, WorkspaceId, Workspaces};
+use crate::workspaces::{self, WorkspaceId, Workspaces};
 
 /// How far a host's terminals are indented under it: past its chevron and
 /// icon.
@@ -41,19 +42,11 @@ const TERMINAL_INDENT: f32 = 22.0;
 
 /// The hosts the Remotes view hides, and which host rows are unfolded.
 pub struct Remotes {
-    /// What the config file holds.
-    saved: Vec<String>,
-    /// `saved` with the changes on their way to the file: what the list
-    /// leaves out.
-    hidden: Vec<String>,
-    storage: Storage,
+    /// What the settings hide, as last seen: a change redraws the list.
+    hidden: RemotesSettings,
     /// Hosts whose rows show their terminals.
     unfolded: HashSet<String>,
-    /// A write runs.
-    writing: bool,
-    /// `hidden` changed while it ran: write again when it ends.
-    again: bool,
-    _save: Option<Task<()>>,
+    _settings: Subscription,
 }
 
 struct RemotesHandle(Entity<Remotes>);
@@ -61,17 +54,12 @@ struct RemotesHandle(Entity<Remotes>);
 impl Global for RemotesHandle {}
 
 impl Remotes {
-    /// Installs the global, hiding nothing until [`Self::loaded`], saving to
-    /// `storage`.
-    pub fn install(storage: Storage, cx: &mut App) -> Entity<Self> {
-        let remotes = cx.new(|_| Self {
-            saved: Vec::new(),
-            hidden: Vec::new(),
-            storage,
+    /// Installs the global, following the hidden hosts of the settings.
+    pub fn install(cx: &mut App) -> Entity<Self> {
+        let remotes = cx.new(|cx| Self {
+            hidden: settings_hidden(cx),
             unfolded: HashSet::new(),
-            writing: false,
-            again: false,
-            _save: None,
+            _settings: cx.observe_global::<Appearance>(Self::sync),
         });
         cx.set_global(RemotesHandle(remotes.clone()));
         remotes
@@ -83,65 +71,31 @@ impl Remotes {
             .map(|handle| handle.0.clone())
     }
 
-    /// The hidden hosts as the config file holds them.
-    pub fn loaded(&mut self, hidden: Vec<String>, cx: &mut Context<Self>) {
-        self.saved.clone_from(&hidden);
-        self.hidden = hidden;
-        cx.notify();
-    }
-
-    /// Loads the hidden hosts of the config file saves go to, off the main
-    /// thread, for a fixtures run whose config is its own: the live start
-    /// loads the user's with the rest of the config.
-    pub fn load_file_in_background(&mut self, cx: &mut Context<Self>) {
-        let Storage::File(path) = self.storage.clone() else {
-            return;
-        };
-        let read = cx
-            .background_executor()
-            .spawn(async move { workspaces::read_config(&path) });
-        cx.spawn(async move |this, cx| match read.await {
-            Ok(config) if config.hidden_hosts.is_empty() => {}
-            Ok(config) => {
-                this.update(cx, |this, cx| this.loaded(config.hidden_hosts, cx))
-                    .ok();
-            }
-            Err(error) => eprintln!("review: {error}"),
-        })
-        .detach();
-    }
-
     /// The hosts the list leaves out.
     #[must_use]
     pub fn hidden(&self) -> &[String] {
-        &self.hidden
+        &self.hidden.hidden_hosts
     }
 
     #[must_use]
     pub fn is_hidden(&self, host: &str) -> bool {
-        self.hidden.iter().any(|hidden| hidden == host)
+        self.hidden.is_hidden(host)
     }
 
-    /// Hides `host` from the list, or shows it again.
+    /// Hides `host` from the list, or shows it again, and saves that in the
+    /// settings.
     pub fn set_hidden(&mut self, host: &str, hidden: bool, cx: &mut Context<Self>) {
-        if self.is_hidden(host) == hidden {
-            return;
-        }
-        if hidden {
-            self.hidden.push(host.to_owned());
-        } else {
-            self.hidden.retain(|other| other != host);
-        }
-        self.write(cx);
+        let host = host.to_owned();
+        appearance::update_quiet(cx, move |settings| {
+            settings.remotes.set_hidden(&host, hidden);
+        });
+        self.sync(cx);
     }
 
     /// Shows every hidden host again.
     pub fn show_all(&mut self, cx: &mut Context<Self>) {
-        if self.hidden.is_empty() {
-            return;
-        }
-        self.hidden.clear();
-        self.write(cx);
+        appearance::update_quiet(cx, |settings| settings.remotes.hidden_hosts.clear());
+        self.sync(cx);
     }
 
     #[must_use]
@@ -157,61 +111,21 @@ impl Remotes {
         cx.notify();
     }
 
-    /// Writes `hidden` to the file in the background; a change made while
-    /// one write runs is written after it.
-    fn write(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        let path = match &self.storage {
-            Storage::File(path) => path.clone(),
-            Storage::Memory => {
-                self.saved.clone_from(&self.hidden);
-                return;
-            }
-            Storage::Unavailable(why) => {
-                eprintln!("review: the hidden hosts are not saved: {why}");
-                return;
-            }
-        };
-        if self.writing {
-            self.again = true;
-            return;
+    /// Takes the settings' hidden hosts, redrawing when they changed.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let hidden = settings_hidden(cx);
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            cx.notify();
         }
-        self.writing = true;
-        self.again = false;
-        let hosts = self.hidden.clone();
-        let write = cx
-            .background_executor()
-            .spawn(async move { config::save_hidden_hosts(&path, &hosts).map(|()| hosts) });
-        self._save = Some(cx.spawn(async move |this, cx| {
-            let result = write.await;
-            this.update(cx, |this, cx| this.written(result, cx)).ok();
-        }));
     }
+}
 
-    /// A write ended: the file holds what it wrote, or the list goes back
-    /// to what the file holds.
-    fn written(
-        &mut self,
-        result: Result<Vec<String>, config::ConfigError>,
-        cx: &mut Context<Self>,
-    ) {
-        self.writing = false;
-        match result {
-            Ok(hosts) => {
-                self.saved = hosts;
-                if self.again {
-                    self.write(cx);
-                    return;
-                }
-            }
-            Err(error) => {
-                eprintln!("review: could not save the hidden hosts: {error}");
-                self.again = false;
-                self.hidden.clone_from(&self.saved);
-            }
-        }
-        cx.notify();
-    }
+/// The hidden hosts as the settings hold them.
+fn settings_hidden(cx: &App) -> RemotesSettings {
+    cx.try_global::<Appearance>()
+        .map(|state| state.settings.remotes.clone())
+        .unwrap_or_default()
 }
 
 /// What a Remotes section draws from, for its panel and body to follow:
