@@ -69,13 +69,13 @@ const META_LINE: f32 = 16.0;
 const LINE_GAP: f32 = 1.0;
 const ROW_PAD: f32 = 5.0;
 pub const PR_ROW: f32 = 2.0 * ROW_PAD + TITLE_LINE + 2.0 * META_LINE + 2.0 * LINE_GAP;
-const GROUP_ROW: f32 = 26.0;
+pub(crate) const GROUP_ROW: f32 = 26.0;
 /// How small a drag may make an open section: its header and a row.
 pub const SECTION_MIN: f32 = ROW + PR_ROW;
 /// How small dragging a handle makes a section: its header and two rows.
 pub const DRAG_MIN: f32 = ROW + 2.0 * PR_ROW;
 /// The indent of a row under a repository group or a stack.
-const GROUP_INDENT: f32 = 14.0;
+pub(crate) const GROUP_INDENT: f32 = 14.0;
 
 /// One row of a section's list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +587,23 @@ fn stack_id(bottom: &PullRequest) -> String {
     format!("{}#{}", repo_id(&bottom.key.repo), bottom.key.number)
 }
 
+/// `items` by repository ([`repo_id`]), the groups in the order their first
+/// item appears and each keeping its items' order.
+pub(crate) fn by_repo<'a, T: Copy>(
+    items: impl IntoIterator<Item = T>,
+    repo: impl Fn(T) -> &'a RepoRef,
+) -> Vec<(String, Vec<T>)> {
+    let mut order: Vec<(String, Vec<T>)> = Vec::new();
+    for item in items {
+        let id = repo_id(repo(item));
+        match order.iter_mut().find(|(group, _)| *group == id) {
+            Some((_, group)) => group.push(item),
+            None => order.push((id, vec![item])),
+        }
+    }
+    order
+}
+
 /// The rows of one section: its pull requests that `hiding` leaves in, under
 /// a header per repository when grouped. There, two or more of a stack
 /// (from `stacks`, each bottom first) go under a header of their own, top
@@ -630,17 +647,8 @@ fn section_rows(
             })
             .collect();
     }
-    // Groups in the order their first pull request appears.
-    let mut order: Vec<(String, Vec<usize>)> = Vec::new();
-    for ix in shown {
-        let id = repo_id(&inbox.prs[ix].key.repo);
-        match order.iter_mut().find(|(repo, _)| *repo == id) {
-            Some((_, items)) => items.push(ix),
-            None => order.push((id, vec![ix])),
-        }
-    }
     let mut rows = Vec::new();
-    for (id, items) in order {
+    for (id, items) in by_repo(shown, |ix| &inbox.prs[ix].key.repo) {
         let is_folded = |id: String| folded.contains(&(spec.title.clone(), id));
         let repo_folded = is_folded(id);
         rows.push(InboxRow::Group {
@@ -1221,89 +1229,30 @@ impl Sidebar {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let c = &t.colors;
         let inbox = self.session.read(cx).inbox.clone();
         let Some(pr) = inbox.prs.get(first) else {
             return Empty.into_any_element();
         };
         let repo = pr.key.repo.clone();
-        let name = repo.name.clone();
-        let hover = c.hover;
-        let (fold, more_repo, menu_repo) = (repo.clone(), repo.clone(), repo.clone());
-        let menu_selector = format!("repo-menu-{name}");
-        let row_selector = format!("repo-group-{section}-{name}");
-        h_flex()
-            .id(SharedString::from(format!(
-                "repo-group-{section}-{}",
-                repo_id(&repo)
-            )))
-            .debug_selector(move || row_selector)
-            .size_full()
-            .px(px(10.0))
-            .gap(px(6.0))
-            .items_center()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .on_click(cx.listener({
-                let fold = fold.clone();
-                move |this, _, _, cx| this.toggle_fold(section, repo_id(&fold), cx)
-            }))
-            .focusable()
-            .focus_visible(move |s| s.bg(hover))
-            .key_context(FOLD_CONTEXT)
-            .on_action(cx.listener(move |this, _: &ToggleFold, _, cx| {
-                this.toggle_fold(section, repo_id(&fold), cx);
-            }))
-            .child(
-                Icon::new(if folded {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(px(12.0))
-                .text_color(c.text_muted),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .mono(t)
-                    .tiny(t)
-                    .text_color(c.text_secondary)
-                    .child(repo.path()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .mono(t)
-                    .tiny(t)
-                    .text_color(c.text_muted)
-                    .child(count.to_string()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("repo-more-{}", repo_id(&repo))))
-                    .debug_selector(move || menu_selector)
-                    .flex_none()
-                    // The header under it must not also take the click.
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        FlatButton::new(SharedString::from(format!(
-                            "repo-menu-{}",
-                            repo_id(&repo)
-                        )))
-                        .icon(Icon::new(IconName::Ellipsis))
-                        .ghost()
-                        .xsmall()
-                        .cursor_pointer()
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            repo_menu(menu, &more_repo)
-                        }),
-                    ),
-            )
-            .context_menu(move |menu, _, _| repo_menu(menu, &menu_repo))
-            .into_any_element()
+        let sidebar = cx.weak_entity();
+        let id = repo_id(&repo);
+        repo_group_row(
+            &RepoGroup {
+                id: SharedString::from(format!("repo-group-{section}-{id}")),
+                selector: format!("repo-group-{section}-{}", repo.name),
+                prefix: "repo",
+                repo: &repo,
+                count,
+                folded,
+            },
+            t,
+            move |cx| {
+                sidebar
+                    .update(cx, |this, cx| this.toggle_fold(section, id.clone(), cx))
+                    .ok();
+            },
+            repo_menu,
+        )
     }
 
     /// A stack's header in a repository group: fold chevron, the branch the
@@ -1834,35 +1783,13 @@ impl Sidebar {
 
     /// The "Group by repo" switch, in the inbox's tab.
     pub(crate) fn group_toggle(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let c = &t.colors;
         let grouped = self.inbox.group_by_repo;
-        let hover = c.hover;
-        div()
-            .id("group-by-repo")
-            .debug_selector(|| "group-by-repo".into())
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Group by repo").build(window, cx)
-            })
-            .size(px(18.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(t.radius.sm)
-            .cursor_pointer()
-            .when(grouped, |el| el.bg(c.selected))
-            .hover(move |s| s.bg(hover))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.set_grouped_by_repo(!grouped, cx);
-            }))
-            .child(
-                Icon::new(IconName::ListTree)
-                    .size(px(13.0))
-                    .text_color(if grouped { c.accent_fg } else { c.text_muted }),
-            )
-            .into_any_element()
+        let sidebar = cx.weak_entity();
+        group_toggle("group-by-repo", grouped, t, move |cx| {
+            sidebar
+                .update(cx, |this, cx| this.set_grouped_by_repo(!grouped, cx))
+                .ok();
+        })
     }
 
     /// Section `ix`: its header, and while open its list, sized as dragged
@@ -2294,17 +2221,152 @@ pub fn demo_sections(cx: &mut App) {
     .detach();
 }
 
+/// A "Group by repo" switch in a section's tab, lit while `grouped`; a
+/// click calls `toggle`.
+pub(crate) fn group_toggle(
+    id: &'static str,
+    grouped: bool,
+    t: &Theme,
+    toggle: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    let c = &t.colors;
+    let hover = c.hover;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Group by repo").build(window, cx)
+        })
+        .size(px(18.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t.radius.sm)
+        .cursor_pointer()
+        .when(grouped, |el| el.bg(c.selected))
+        .hover(move |s| s.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            toggle(cx);
+        })
+        .child(
+            Icon::new(IconName::ListTree)
+                .size(px(13.0))
+                .text_color(if grouped { c.accent_fg } else { c.text_muted }),
+        )
+        .into_any_element()
+}
+
+/// A repository group's header in a tree by repository.
+pub(crate) struct RepoGroup<'a> {
+    pub id: SharedString,
+    pub selector: String,
+    /// What its "..." button's ids start with: `{prefix}-menu-{name}`.
+    pub prefix: &'static str,
+    pub repo: &'a RepoRef,
+    /// How many rows it holds.
+    pub count: usize,
+    pub folded: bool,
+}
+
+/// A repository group's header, filling its row: fold chevron, name,
+/// count, and a "..." button and right-click both opening `menu`. A click
+/// or the fold key calls `toggle`.
+pub(crate) fn repo_group_row(
+    group: &RepoGroup,
+    t: &Theme,
+    toggle: impl Fn(&mut App) + Clone + 'static,
+    menu: fn(PopupMenu, &RepoRef) -> PopupMenu,
+) -> AnyElement {
+    let c = &t.colors;
+    let hover = c.hover;
+    let (repo, prefix) = (group.repo, group.prefix);
+    let id = repo_id(repo);
+    let (more_repo, menu_repo) = (repo.clone(), repo.clone());
+    let menu_selector = format!("{prefix}-menu-{}", repo.name);
+    let row_selector = group.selector.clone();
+    let on_key = toggle.clone();
+    h_flex()
+        .id(group.id.clone())
+        .debug_selector(move || row_selector)
+        .size_full()
+        .px(px(10.0))
+        .gap(px(6.0))
+        .items_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_click(move |_, _, cx| toggle(cx))
+        .focusable()
+        .focus_visible(move |s| s.bg(hover))
+        .key_context(FOLD_CONTEXT)
+        .on_action(move |_: &ToggleFold, _, cx| on_key(cx))
+        .child(
+            Icon::new(if group.folded {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .size(px(12.0))
+            .text_color(c.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .mono(t)
+                .tiny(t)
+                .text_color(c.text_secondary)
+                .child(repo.path()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .mono(t)
+                .tiny(t)
+                .text_color(c.text_muted)
+                .child(group.count.to_string()),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("{prefix}-more-{id}")))
+                .debug_selector(move || menu_selector)
+                .flex_none()
+                // The header under it must not also take the click.
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    FlatButton::new(SharedString::from(format!("{prefix}-menu-{id}")))
+                        .icon(Icon::new(IconName::Ellipsis))
+                        .ghost()
+                        .xsmall()
+                        .cursor_pointer()
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
+                            menu(m, &more_repo)
+                        }),
+                ),
+        )
+        .context_menu(move |m, _, _| menu(m, &menu_repo))
+        .into_any_element()
+}
+
 /// A repository group's menu, for a right-click on its header or its "..."
 /// button: hide it, or open it on its forge.
 pub(crate) fn repo_menu(menu: PopupMenu, repo: &RepoRef) -> PopupMenu {
     let id = repo_id(repo);
-    let url = format!("https://{}/{}", repo.host, repo.path());
-    menu.item(
+    let menu = menu.item(
         PopupMenuItem::new("Hide this repository").on_click(move |_, _, cx| {
             Sidebar::global(cx).update(cx, |this, cx| this.set_repo_hidden(&id, true, cx));
         }),
-    )
-    .item(
+    );
+    forge_menu(menu, repo)
+}
+
+/// A menu's item opening `repo` on its forge.
+pub(crate) fn forge_menu(menu: PopupMenu, repo: &RepoRef) -> PopupMenu {
+    let url = format!("https://{}/{}", repo.host, repo.path());
+    menu.item(
         PopupMenuItem::new("Open on the forge").on_click(move |_, _, cx| {
             if crate::untrusted::is_web_url(&url) {
                 cx.open_url(&url);

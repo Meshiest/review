@@ -1,20 +1,26 @@
 //! The Issues view and an issue's tab, on fixtures: the inbox by section
-//! with its badge, an issue opening in the preview tab with its comments,
+//! with its badge, and as a tree by repository saved with the layout, an
+//! issue opening in the preview tab with its comments,
 //! commenting, replying in a GitLab discussion, closing and reopening, the
 //! assignee and label pickers, the links in the side column (an issue's,
 //! and the issues pull request #41 closes), and `#N` references in #41's
 //! description and commit messages opening the issue's tab.
 
 use app::issues::panel::{IssuePanel, tab_selector};
+use std::time::Duration;
+
+use app::inbox::repo_id;
+use app::issues::inbox::SavedIssues;
 use app::issues::{IssueKey, Issues};
+use app::layout;
 use app::panels::PanelKind;
 use app::session::OpenMode;
-use app::sidebar_panels::View;
+use app::sidebar_panels::{Section, View};
 use forge::model::{CloseReason, Issue, IssueNumber, IssueState, RepoRef};
 use gpui::{Entity, TestAppContext};
-use gpui_kit::component::dock::PanelId;
+use gpui_kit::component::dock::{DockAreaState, PanelId, PanelInfo};
 
-use crate::harness::{Options, ShellWindow, open_shell};
+use crate::harness::{Options, Scratch, ShellWindow, StartLayout, find_panel, open_shell};
 
 fn review(number: u64) -> IssueKey {
     IssueKey::new(
@@ -150,6 +156,144 @@ fn the_issues_view_lists_the_fixture_issues_by_section(cx: &mut TestAppContext) 
         shell.drawn("issue-row-2-review-37"),
         "Esc empties the filter"
     );
+}
+
+/// The tree's rows drawn now, as `(repository name, number)`.
+fn tree_rows(shell: &mut ShellWindow) -> Vec<(String, u64)> {
+    let issues = issues(shell);
+    let all: Vec<(String, u64)> = shell.update(|_, cx| {
+        issues
+            .read(cx)
+            .inbox()
+            .issues
+            .iter()
+            .map(|issue| (issue.repo.name.clone(), issue.number.0))
+            .collect()
+    });
+    all.into_iter()
+        .filter(|(name, number)| shell.drawn(&format!("issue-row-tree-{name}-{number}")))
+        .collect()
+}
+
+/// How many of the tree's rows drawn now are in repository `name`.
+fn tree_count(shell: &mut ShellWindow, name: &str) -> usize {
+    tree_rows(shell)
+        .iter()
+        .filter(|(repo, _)| repo == name)
+        .count()
+}
+
+#[gpui::test]
+fn the_issues_group_into_a_tree_by_repository(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    shell.keys("ctrl-shift-i");
+    assert!(!shell.drawn("issue-tree"), "sections first");
+    shell.click("issue-group-by-repo");
+    let issues = issues(&mut shell);
+    assert!(shell.update(|_, cx| issues.read(cx).grouped_by_repo()));
+    assert!(shell.drawn("issue-tree"));
+    assert!(
+        !shell.drawn("issue-section-0"),
+        "the tree replaces the sections"
+    );
+    for repo in ["review", "api", "web"] {
+        assert!(shell.drawn(&format!("issue-repo-group-{repo}")), "{repo}");
+    }
+    assert_eq!(tree_count(&mut shell, "review"), 5, "the closed #32 is out");
+    assert_eq!(tree_count(&mut shell, "api"), 3);
+    assert_eq!(tree_count(&mut shell, "web"), 3);
+    // #33 is assigned to me and in cora/review's section, and listed once.
+    let open = shell.update(|_, cx| issues.read(cx).inbox().issues.len());
+    assert_eq!(tree_rows(&mut shell).len(), open, "each issue once");
+
+    shell.click("issue-repo-group-review");
+    assert!(
+        !shell.drawn("issue-row-tree-review-33"),
+        "cora/review folded"
+    );
+    assert!(shell.drawn("issue-repo-group-review"), "to its header");
+    assert_eq!(tree_count(&mut shell, "api"), 3, "the others stay open");
+    let review = repo_id(&review(33).repo);
+    assert!(shell.update(|_, cx| issues.read(cx).is_repo_folded(&review)));
+    shell.click("issue-repo-group-review");
+    assert!(shell.drawn("issue-row-tree-review-33"));
+
+    shell.click("issue-filter");
+    shell.type_text("pagination");
+    assert_eq!(tree_rows(&mut shell), [("api".to_owned(), 1290)]);
+    assert!(
+        !shell.drawn("issue-repo-group-review"),
+        "a repository without a match leaves the tree"
+    );
+    shell.keys("escape");
+    assert_eq!(tree_rows(&mut shell).len(), open);
+
+    shell.click("issue-row-tree-api-1290");
+    assert_eq!(focused(&mut shell), Some(api(1290)));
+    assert!(shell.update(|_, cx| issues.read(cx).is_preview(&api(1290))));
+    assert!(panel_of(&mut shell, &api(1290)).is_some(), "it has a tab");
+
+    shell.click("issue-group-by-repo");
+    assert!(shell.drawn("issue-section-0"), "back to the sections");
+    assert!(!shell.drawn("issue-tree"));
+}
+
+/// The Issues section's part of a saved layout.
+fn saved_issues(state: &DockAreaState) -> SavedIssues {
+    let sidebar = state.left_dock.as_ref().expect("the sidebar is saved");
+    let panel = find_panel(sidebar.panel(), Section::Issues.name()).expect("the Issues panel");
+    let PanelInfo::Panel(value) = &panel.info else {
+        panic!("the Issues section saves its state");
+    };
+    serde_json::from_value(value["issues"].clone()).expect("the Issues section's state")
+}
+
+#[gpui::test]
+fn the_issue_tree_and_its_folds_are_saved_with_the_layout(
+    first: &mut TestAppContext,
+    next: &mut TestAppContext,
+) {
+    let scratch = Scratch::new("issue-tree");
+    let file = scratch.join("layout.json");
+    let mut shell = open_shell(
+        first,
+        Options {
+            layout_file: Some(file.clone()),
+            ..Options::default()
+        },
+    );
+    shell.keys("ctrl-shift-i");
+    shell.click("issue-group-by-repo");
+    shell.click("issue-repo-group-web");
+    shell.advance(Duration::from_secs(1));
+    let saved = layout::load_from(&file).expect("the shell saved the layout");
+    let web = repo_id(&web(57).repo);
+    assert_eq!(
+        saved_issues(&saved),
+        SavedIssues {
+            group_by_repo: true,
+            folded: Vec::new(),
+            folded_repos: vec![web.clone()],
+        }
+    );
+
+    let mut restored = open_shell(
+        next,
+        Options {
+            layout: StartLayout::Saved(Box::new(saved)),
+            ..Options::default()
+        },
+    );
+    let issues = issues(&mut restored);
+    let (grouped, folded) = restored.update(|_, cx| {
+        let issues = issues.read(cx);
+        (issues.grouped_by_repo(), issues.is_repo_folded(&web))
+    });
+    assert!(grouped, "still a tree");
+    assert!(folded, "acme/web still folded");
+    assert!(restored.drawn("issue-tree"));
+    assert!(!restored.drawn("issue-row-tree-web-57"));
+    assert!(restored.drawn("issue-row-tree-api-1290"));
 }
 
 #[gpui::test]

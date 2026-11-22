@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::inbox::refresh::{INBOX_KEYS, Refresh};
 use crate::inbox::{FOLD_CONTEXT, SavedInbox, ToggleFold};
+use crate::issues::inbox::SavedIssues;
 use crate::layout;
 use crate::panels::tab_label;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -201,6 +202,9 @@ struct Saved {
     /// The inbox panel's sections and grouping.
     #[serde(skip_serializing_if = "Option::is_none")]
     inbox: Option<SavedInbox>,
+    /// The Issues section's grouping and folds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<SavedIssues>,
 }
 
 pub struct SectionPanel {
@@ -275,6 +279,11 @@ impl SectionPanel {
         let sidebar = Sidebar::global(cx);
         if let Some(inbox) = saved.inbox {
             sidebar.update(cx, |sidebar, cx| sidebar.restore_inbox(inbox, cx));
+        }
+        if let Some(saved) = saved.issues
+            && let Some(issues) = crate::issues::Issues::try_global(cx)
+        {
+            issues.update(cx, |issues, cx| issues.restore_ui(saved, cx));
         }
         // The inbox panel's focus is the sidebar's, which the shell hands
         // the keys to.
@@ -1151,6 +1160,10 @@ impl BasePanel for SectionPanel {
             collapsed: self.collapsed,
             restore: self.restore,
             inbox: (self.section == Section::Inbox).then(|| self.sidebar.read(cx).saved_inbox()),
+            issues: (self.section == Section::Issues)
+                .then(|| crate::issues::Issues::try_global(cx))
+                .flatten()
+                .map(|issues| issues.read(cx).saved_ui()),
         };
         PanelState {
             panel_name: self.section.name().to_owned(),
@@ -1174,7 +1187,10 @@ impl Panel for SectionPanel {
                     sidebar.refresh_button(&t, cx),
                 )
             }),
-            Section::Issues => (None, crate::issues::inbox::refresh_button(&t, cx)),
+            Section::Issues => (
+                crate::issues::inbox::group_toggle(&t, cx),
+                crate::issues::inbox::refresh_button(&t, cx),
+            ),
             _ => (None, None),
         };
         let name = self.section.name();

@@ -160,6 +160,20 @@ pub struct ShellWindow {
     pub shell: Entity<Shell>,
 }
 
+/// The panel named `name` anywhere under `state`.
+pub fn find_panel<'a>(
+    state: &'a gpui_kit::component::dock::PanelState,
+    name: &str,
+) -> Option<&'a gpui_kit::component::dock::PanelState> {
+    if state.panel_name == name {
+        return Some(state);
+    }
+    state
+        .children
+        .iter()
+        .find_map(|child| find_panel(child, name))
+}
+
 /// Initializes the app on fixtures, as `--fixtures` does, and opens its main
 /// window with the shell in it.
 pub fn open_shell(cx: &mut TestAppContext, options: Options) -> ShellWindow {

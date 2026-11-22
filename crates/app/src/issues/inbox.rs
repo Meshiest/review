@@ -1,8 +1,10 @@
 //! The Issues section of the sidebar: the filter box, then each section of
 //! the issue inbox under the header the pull request inbox draws, its rows
 //! the issue's state, title, reference, author, age, labels and comments.
-//! A click opens the issue in the preview tab, a double click keeps it.
-//! The section's tab counts the issues and refreshes them.
+//! Grouped by repository, it is one tree instead: each repository under
+//! the pull request inbox's group header, each issue once. A click opens
+//! the issue in the preview tab, a double click keeps it. The section's tab
+//! counts the issues, groups them and refreshes them.
 
 use std::collections::HashSet;
 
@@ -17,13 +19,18 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Icon, h_flex, v_flex};
+use serde::{Deserialize, Serialize};
 use theme::Theme;
 
 use super::{IssueKey, Issues};
-use crate::inbox::{ClearFilter, FILTER_CONTEXT, ToggleFold, header_row, matches_filter};
+use crate::inbox::{
+    ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, RepoGroup, ToggleFold, by_repo,
+    forge_menu, group_toggle as group_switch, header_row, matches_filter, repo_group_row,
+};
 use crate::model::relative_time;
 use crate::session::OpenMode;
 use crate::side_column::item_style;
+use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::ui::spinner::SpinnerSlots;
 use crate::ui::{self, TextExt as _};
 
@@ -34,16 +41,32 @@ const ROW: f32 = 46.0;
 const ROW_LABELS: usize = 2;
 
 /// What the section draws besides the issues: the filter box and what it
-/// holds, the folded sections by title, and the refresh button's spinner.
+/// holds, the grouping, the folded sections by title and repositories by
+/// [`repo_id`](crate::inbox::repo_id), and the refresh button's spinner.
 #[derive(Default)]
 pub struct InboxUi {
     filter: Option<Entity<InputState>>,
     /// Lowercased: rows show only issues whose repository or title
     /// contains it.
     text: String,
+    group_by_repo: bool,
     folded: HashSet<SharedString>,
+    folded_repos: HashSet<String>,
     pub(crate) refresh_slots: SpinnerSlots,
     _filter: Option<Subscription>,
+}
+
+/// What the layout saves of the Issues section.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedIssues {
+    pub group_by_repo: bool,
+    /// Folded sections, by title.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<String>,
+    /// Folded repositories of the tree, by [`repo_id`](crate::inbox::repo_id).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folded_repos: Vec<String>,
 }
 
 /// What the Issues section draws from, for its panel and body to follow.
@@ -129,6 +152,55 @@ impl Issues {
         if !self.ui.folded.remove(title) {
             self.ui.folded.insert(title.clone());
         }
+        layout_changed(cx);
+    }
+
+    /// Whether the section is one tree by repository.
+    #[must_use]
+    pub fn grouped_by_repo(&self) -> bool {
+        self.ui.group_by_repo
+    }
+
+    pub fn set_grouped_by_repo(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        if self.ui.group_by_repo != grouped {
+            self.ui.group_by_repo = grouped;
+            layout_changed(cx);
+        }
+    }
+
+    /// Folds or unfolds a repository (by [`repo_id`](crate::inbox::repo_id)) of the tree.
+    pub fn toggle_repo(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.ui.folded_repos.remove(id) {
+            self.ui.folded_repos.insert(id.to_owned());
+        }
+        layout_changed(cx);
+    }
+
+    #[must_use]
+    pub fn is_repo_folded(&self, id: &str) -> bool {
+        self.ui.folded_repos.contains(id)
+    }
+
+    /// What the layout saves of the section, sorted so an unchanged one
+    /// saves the same.
+    #[must_use]
+    pub fn saved_ui(&self) -> SavedIssues {
+        let mut folded: Vec<String> = self.ui.folded.iter().map(ToString::to_string).collect();
+        let mut folded_repos: Vec<String> = self.ui.folded_repos.iter().cloned().collect();
+        folded.sort();
+        folded_repos.sort();
+        SavedIssues {
+            group_by_repo: self.ui.group_by_repo,
+            folded,
+            folded_repos,
+        }
+    }
+
+    /// Takes the section's part of a restored layout.
+    pub fn restore_ui(&mut self, saved: SavedIssues, cx: &mut Context<Self>) {
+        self.ui.group_by_repo = saved.group_by_repo;
+        self.ui.folded = saved.folded.into_iter().map(SharedString::from).collect();
+        self.ui.folded_repos = saved.folded_repos.into_iter().collect();
         cx.notify();
     }
 
@@ -142,6 +214,23 @@ impl Issues {
         matches_filter(&issue.repo.path(), &self.ui.text)
             || issue.title.to_lowercase().contains(&self.ui.text)
     }
+}
+
+/// Redraws the section and saves the layout with its new state.
+fn layout_changed(cx: &mut Context<Issues>) {
+    cx.notify();
+    if let Some(sidebar) = Sidebar::try_global(cx) {
+        sidebar.update(cx, |_, cx| cx.emit(SidebarEvent::LayoutChanged));
+    }
+}
+
+/// The "Group by repo" switch, in the section's tab.
+pub fn group_toggle(t: &Theme, cx: &App) -> Option<AnyElement> {
+    let issues = Issues::try_global(cx)?;
+    let grouped = issues.read(cx).ui.group_by_repo;
+    Some(group_switch("issue-group-by-repo", grouped, t, move |cx| {
+        issues.update(cx, |issues, cx| issues.set_grouped_by_repo(!grouped, cx));
+    }))
 }
 
 /// The filter box's row, at the top of the section. `Esc` in it empties it.
@@ -164,7 +253,8 @@ pub fn filter_row(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     )
 }
 
-/// The sections, each under its header, folded ones as their header alone.
+/// The sections, each under its header, folded ones as their header alone;
+/// grouped by repository, the tree.
 pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
     let Some(issues) = Issues::try_global(cx) else {
         return div().into_any_element();
@@ -174,6 +264,9 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
     if inbox.sections.is_empty() {
         return ui::empty_note(cx, "No issue sections: add a forge to the config")
             .into_any_element();
+    }
+    if this.ui.group_by_repo {
+        return tree(&issues, t, cx);
     }
     let focused = this.focused().cloned();
     let filtering = !this.ui.text.is_empty();
@@ -217,23 +310,11 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
                 .map(|issue| {
                     let key = IssueKey::of(issue);
                     let on = focused.as_ref().is_some_and(|f| f.same(&key));
-                    row(issue, ix, on, &issues, t, cx)
+                    row(issue, &ix.to_string(), 0.0, on, &issues, t, cx)
                 })
                 .collect();
             if rows.is_empty() {
-                vec![
-                    div()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .small(t)
-                        .text_color(t.colors.text_muted)
-                        .child(if filtering {
-                            "No issue matches"
-                        } else {
-                            "Nothing here"
-                        })
-                        .into_any_element(),
-                ]
+                vec![nothing(filtering, t)]
             } else {
                 rows
             }
@@ -254,16 +335,93 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// What an empty section or tree says.
+fn nothing(filtering: bool, t: &Theme) -> AnyElement {
+    div()
+        .px(px(10.0))
+        .py(px(6.0))
+        .small(t)
+        .text_color(t.colors.text_muted)
+        .child(if filtering {
+            "No issue matches"
+        } else {
+            "Nothing here"
+        })
+        .into_any_element()
+}
+
+/// The tree by repository: each repository with the issues the filter
+/// leaves in, in the order its newest appears, and under it, unless folded,
+/// those issues, each once however many sections list it.
+fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
+    let this = issues.read(cx);
+    let inbox = this.inbox().clone();
+    let focused = this.focused().cloned();
+    let groups = by_repo(
+        inbox.issues.iter().filter(|issue| this.shown(issue)),
+        |issue| &issue.repo,
+    );
+    let mut rows = Vec::new();
+    for (id, members) in &groups {
+        let repo = &members[0].repo;
+        let folded = this.is_repo_folded(id);
+        let toggle = {
+            let (issues, id) = (issues.clone(), id.clone());
+            move |cx: &mut App| issues.update(cx, |issues, cx| issues.toggle_repo(&id, cx))
+        };
+        let header = repo_group_row(
+            &RepoGroup {
+                id: SharedString::from(format!("issue-repo-group-{id}")),
+                selector: format!("issue-repo-group-{}", repo.name),
+                prefix: "issue-repo",
+                repo,
+                count: members.len(),
+                folded,
+            },
+            t,
+            toggle,
+            forge_menu,
+        );
+        rows.push(
+            div()
+                .w_full()
+                .h(px(GROUP_ROW))
+                .flex_none()
+                .child(header)
+                .into_any_element(),
+        );
+        if folded {
+            continue;
+        }
+        for issue in members {
+            let key = IssueKey::of(issue);
+            let on = focused.as_ref().is_some_and(|f| f.same(&key));
+            rows.push(row(issue, "tree", GROUP_INDENT, on, issues, t, cx));
+        }
+    }
+    if rows.is_empty() {
+        rows.push(nothing(!this.ui.text.is_empty(), t));
+    }
+    v_flex()
+        .id("issue-tree")
+        .debug_selector(|| "issue-tree".into())
+        .w_full()
+        .children(rows)
+        .into_any_element()
+}
+
 /// How long ago `issue` changed: "5m", "3d".
 fn age(issue: &Issue) -> String {
     let minutes = (Utc::now() - issue.updated_at).num_minutes().max(0);
     relative_time(u32::try_from(minutes).unwrap_or(u32::MAX))
 }
 
-/// One issue's row in section `section`; `on` when its tab has the focus.
+/// One issue's row in `place` (a section's index, or the tree), `indent`
+/// further in under a repository; `on` when its tab has the focus.
 fn row(
     issue: &Issue,
-    section: usize,
+    place: &str,
+    indent: f32,
     on: bool,
     issues: &Entity<Issues>,
     t: &Theme,
@@ -277,7 +435,7 @@ fn row(
         IssueState::Closed => ItemState::Closed,
     };
     let (icon, color) = item_style(t, ItemKind::Issue, state);
-    let selector = format!("issue-row-{section}-{}-{}", key.repo.name, key.number);
+    let selector = format!("issue-row-{place}-{}-{}", key.repo.name, key.number);
     let labels = issue.labels.iter().take(ROW_LABELS).map(|label| {
         ui::label_chip(cx, label.name.clone(), label.color.as_deref()).into_any_element()
     });
@@ -298,6 +456,7 @@ fn row(
         .h(px(ROW))
         .flex_none()
         .px(px(10.0))
+        .pl(px(10.0 + indent))
         .gap(px(8.0))
         .items_start()
         .pt(px(5.0))

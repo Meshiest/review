@@ -13,7 +13,7 @@ use app::sidebar_panels::Section;
 use gpui::{SharedString, TestAppContext, point, px};
 use gpui_kit::component::dock::PanelInfo;
 
-use crate::harness::{Options, Scratch, ShellWindow, StartLayout, open_shell};
+use crate::harness::{Options, Scratch, ShellWindow, StartLayout, find_panel, open_shell};
 
 fn block(shell: &mut ShellWindow, ix: usize) -> gpui::Bounds<gpui::Pixels> {
     shell.bounds_of(String::leak(format!("inbox-section-block-{ix}")))
@@ -32,20 +32,6 @@ fn hidden(shell: &mut ShellWindow) -> Vec<String> {
 fn repos_shown(shell: &mut ShellWindow) -> (usize, usize) {
     let sidebar = shell.sidebar();
     shell.update(|_, cx| sidebar.read(cx).repos_shown(cx))
-}
-
-/// The panel named `name` anywhere under `state`.
-fn find_panel<'a>(
-    state: &'a gpui_kit::component::dock::PanelState,
-    name: &str,
-) -> Option<&'a gpui_kit::component::dock::PanelState> {
-    if state.panel_name == name {
-        return Some(state);
-    }
-    state
-        .children
-        .iter()
-        .find_map(|child| find_panel(child, name))
 }
 
 /// The inbox's part of a saved layout, from its sidebar.

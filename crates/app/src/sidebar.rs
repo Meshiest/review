@@ -140,6 +140,13 @@ impl Sidebar {
         sidebar
     }
 
+    /// The sidebar, once something built it.
+    #[must_use]
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalSidebar>()
+            .map(|sidebar| sidebar.0.clone())
+    }
+
     fn new(cx: &mut Context<Self>) -> Self {
         let session = Session::global(cx);
         cx.observe(&session, |this, _, cx| {
