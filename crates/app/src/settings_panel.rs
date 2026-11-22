@@ -8,7 +8,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use forge::model::RepoRef;
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
     Focusable as _, FontFallbacks, Global, InteractiveElement as _, IntoElement, MouseDownEvent,
@@ -22,12 +21,13 @@ use gpui_kit::component::{
     dock::{Panel, panel_handle, register_panel},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    tooltip::Tooltip,
     v_flex,
 };
 use theme::{FontSettings, ModeSetting, Theme};
 
 use crate::appearance::{self, Appearance};
-use crate::config::{Config, WorkspaceEntry};
+use crate::config::{self, Config, WorkspaceEntry};
 use crate::dir_browser::{self, Listing};
 use crate::machines::{self, Machine};
 use crate::panels::{dock_panel, header};
@@ -35,7 +35,7 @@ use crate::session::Session;
 use crate::settings::{
     FontOverride, LINE_HEIGHT_RANGE, NotificationSettings, SIZE_RANGE, Settings,
 };
-use crate::terminals::{self, Terminals};
+use crate::terminals::{self, TerminalSpec, Terminals, Where};
 use crate::ui::{self, Button, ButtonKind, TextExt as _};
 use crate::workspaces::{self, SaveState, Storage, WorkspaceId, Workspaces};
 
@@ -786,9 +786,15 @@ impl SettingsPanel {
 struct WorkspaceRow {
     /// The saved workspace it edits; `None` until its first save.
     id: Option<WorkspaceId>,
-    /// Kept as the config or the request had it; the row does not edit it.
-    host: Option<String>,
-    repo: Entity<InputState>,
+    name: Entity<InputState>,
+    /// The repositories it is used for, drawn as chips.
+    repos: Vec<String>,
+    /// The saved workspace's repositories when the row last looked, so one
+    /// that Review with agent's menu adds later is added here too.
+    seen_repos: Vec<String>,
+    /// Where another repository is typed: Enter makes it a chip, and Save
+    /// saves it with the rest.
+    repo_input: Entity<InputState>,
     machine: String,
     machine_select: Entity<ui::SelectState<String>>,
     path: Entity<InputState>,
@@ -799,8 +805,9 @@ struct WorkspaceRow {
     /// Why its folder button could not open a folder list.
     browse_error: Option<String>,
     /// Draws the panel again as a field is typed in: the row's saved state
-    /// and its line about cloning follow the text.
-    _watch: [Subscription; 5],
+    /// and its line about cloning follow the text. One more adds the typed
+    /// repository on Enter.
+    _watch: [Subscription; 7],
 }
 
 /// Which of a row's directories a folder button fills.
@@ -867,7 +874,8 @@ impl WorkspaceRow {
                     .default_value(value)
             })
         };
-        let repo = input(&entry.repo, "owner/name", window);
+        let name = input(&entry.name, "fandom", window);
+        let repo_input = input("", "owner/name or host/owner/name", window);
         let path = input(
             &entry.path,
             "the clone, or an empty folder to clone into",
@@ -891,20 +899,38 @@ impl WorkspaceRow {
                 .placeholder("Default: review the pull request and add comments with the tool")
                 .default_value(prompt)
         });
-        let [repo_watch, path_watch, workdir_watch, command_watch] =
-            [&repo, &path, &workdir, &command]
-                .map(|state| cx.observe(state, |_, _, cx| cx.notify()));
+        let [
+            name_watch,
+            repo_watch,
+            path_watch,
+            workdir_watch,
+            command_watch,
+        ] = [&name, &repo_input, &path, &workdir, &command]
+            .map(|state| cx.observe(state, |_, _, cx| cx.notify()));
+        let enter = cx.subscribe_in(
+            &repo_input,
+            window,
+            |this: &mut SettingsPanel, input, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.add_typed_repo(input, window, cx);
+                }
+            },
+        );
         let watch = [
+            name_watch,
             repo_watch,
             path_watch,
             workdir_watch,
             command_watch,
             cx.observe(&prompt, |_, _, cx| cx.notify()),
+            enter,
         ];
         Self {
             id,
-            host: entry.host.clone(),
-            repo,
+            name,
+            repos: entry.repos.clone(),
+            seen_repos: entry.repos.clone(),
+            repo_input,
             machine: entry.machine.clone(),
             machine_select,
             path,
@@ -924,14 +950,20 @@ impl WorkspaceRow {
         }
     }
 
-    /// The row as the config writes it.
+    /// The row as the config writes it, with the repository still being
+    /// typed as the last one.
     fn entry(&self, cx: &App) -> WorkspaceEntry {
         let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
         let optional = |text: String| (!text.is_empty()).then_some(text);
         let prompt = self.prompt.read(cx).value().trim().to_owned();
+        let mut repos = self.repos.clone();
+        let typed = text(&self.repo_input);
+        if !typed.is_empty() && !repos.iter().any(|repo| repo.eq_ignore_ascii_case(&typed)) {
+            repos.push(typed);
+        }
         WorkspaceEntry {
-            host: self.host.clone(),
-            repo: text(&self.repo),
+            name: text(&self.name),
+            repos,
             machine: self.machine.clone(),
             path: text(&self.path),
             workdir: optional(text(&self.workdir)),
@@ -942,13 +974,20 @@ impl WorkspaceRow {
         }
     }
 
-    /// Where the row stands; `machines` are the machine names offered.
-    fn state(&self, machines: &[String], workspaces: &Workspaces, cx: &App) -> RowState {
+    /// Where the row stands; `machines` are the machine names offered,
+    /// `others` the other rows' names.
+    fn state(
+        &self,
+        machines: &[String],
+        others: &[&str],
+        workspaces: &Workspaces,
+        cx: &App,
+    ) -> RowState {
         let entry = self.entry(cx);
-        if let Err(why) = workspaces::validate(&entry, machines) {
+        if let Err(why) = workspaces::validate(&entry, machines, others) {
             return RowState::Invalid(why);
         }
-        // The row does not edit the preference.
+        // The row does not edit an older config's preference.
         let same = |stored: Option<&WorkspaceEntry>| {
             stored.is_some_and(|stored| {
                 WorkspaceEntry {
@@ -977,14 +1016,35 @@ impl SettingsPanel {
         let Some(workspaces) = Workspaces::global(cx) else {
             return;
         };
-        let (epoch, wanted) = {
+        let (epoch, wanted, saved) = {
             let workspaces = workspaces.read(cx);
-            (workspaces.epoch(), workspaces.wanted().to_vec())
+            let saved = workspaces.saved().to_vec();
+            (workspaces.epoch(), workspaces.wanted().to_vec(), saved)
         };
         if epoch != self.workspaces_epoch {
             self.workspaces_epoch = epoch;
             self.browser = None;
             self.workspace_rows.clear();
+        }
+        // A repository the menu added to a saved workspace, or one it no
+        // longer lists, changes its row's chips; the row's own edits stay.
+        for row in &mut self.workspace_rows {
+            let Some(stored) = saved.iter().find(|stored| Some(stored.id) == row.id) else {
+                continue;
+            };
+            let now = &stored.entry.repos;
+            if *now == row.seen_repos {
+                continue;
+            }
+            for repo in now {
+                if !row.seen_repos.contains(repo) && !row.repos.contains(repo) {
+                    row.repos.push(repo.clone());
+                }
+            }
+            let seen = &row.seen_repos;
+            row.repos
+                .retain(|repo| now.contains(repo) || !seen.contains(repo));
+            row.seen_repos.clone_from(now);
         }
         // Loaded from the file, or back after a removal that could not be
         // written.
@@ -1015,7 +1075,7 @@ impl SettingsPanel {
     }
 
     /// Scrolls the Workspaces section into view with the keyboard in
-    /// workspace `id`'s directory.
+    /// workspace `id`'s name.
     pub fn reveal_workspace(
         &mut self,
         id: WorkspaceId,
@@ -1024,18 +1084,18 @@ impl SettingsPanel {
     ) {
         self.reveal_workspaces(window, cx);
         if let Some(row) = self.workspace_rows.iter().find(|row| row.id == Some(id)) {
-            let path = row.path.clone();
-            path.update(cx, |path, cx| path.focus(window, cx));
+            let name = row.name.clone();
+            name.update(cx, |name, cx| name.focus(window, cx));
         }
     }
 
-    /// Whether workspace `id`'s directory has the keyboard, for tests.
+    /// Whether workspace `id`'s name has the keyboard, for tests.
     #[must_use]
     pub fn workspace_has_focus(&self, id: WorkspaceId, window: &Window, cx: &App) -> bool {
         self.workspace_rows
             .iter()
             .find(|row| row.id == Some(id))
-            .is_some_and(|row| row.path.read(cx).focus_handle(cx).is_focused(window))
+            .is_some_and(|row| row.name.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// The workspaces as the rows hold them now, for tests.
@@ -1068,10 +1128,110 @@ impl SettingsPanel {
         };
         let names = Self::machine_names(cx);
         let workspaces = workspaces.read(cx);
+        (0..self.workspace_rows.len())
+            .map(|ix| {
+                let others = self.other_names(ix, cx);
+                let others: Vec<&str> = others.iter().map(String::as_str).collect();
+                self.workspace_rows[ix].state(&names, &others, workspaces, cx)
+            })
+            .collect()
+    }
+
+    /// The names of the rows other than `ix`, which its name must differ
+    /// from.
+    fn other_names(&self, ix: usize, cx: &App) -> Vec<String> {
         self.workspace_rows
             .iter()
-            .map(|row| row.state(&names, workspaces, cx))
+            .enumerate()
+            .filter(|(other, _)| *other != ix)
+            .map(|(_, row)| row.name.read(cx).value().trim().to_owned())
             .collect()
+    }
+
+    /// Why row `ix`'s "Open terminal" opens none, if it does not: `state`
+    /// is where the row stands.
+    #[must_use]
+    pub fn terminal_blocker(&self, ix: usize, state: &RowState, cx: &App) -> Option<String> {
+        let row = self.workspace_rows.get(ix)?;
+        if row.machine.trim().is_empty() {
+            return Some("Pick a machine first.".to_owned());
+        }
+        if row.path.read(cx).value().trim().is_empty() {
+            return Some("Fill in the directory first.".to_owned());
+        }
+        if let RowState::Invalid(why) = state {
+            return Some(why.clone());
+        }
+        match Self::find_machine(&row.machine, cx) {
+            None => Some(format!("{} is not a machine listed here.", row.machine)),
+            Some(machine) if machine.fixture => Some(format!(
+                "{} is an invented machine of a fixtures run; nothing connects to it.",
+                machine.name
+            )),
+            Some(_) => None,
+        }
+    }
+
+    /// Opens a terminal on row `ix`'s machine in its directory, the way to
+    /// try the workspace, unless [`Self::terminal_blocker`] says why not.
+    pub fn open_workspace_terminal(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let state = self.workspace_states(cx).get(ix).cloned();
+        let Some(state) = state else {
+            return;
+        };
+        if self.terminal_blocker(ix, &state, cx).is_some() {
+            return;
+        }
+        let row = &self.workspace_rows[ix];
+        let Some(machine) = Self::find_machine(&row.machine, cx) else {
+            return;
+        };
+        let spec = TerminalSpec::shell_in(&machine, &row.path.read(cx).value());
+        if let Some(terminals) = Terminals::global(cx) {
+            terminals.update(cx, |terminals, cx| {
+                terminals.open_terminal(spec, Where::Tab, cx);
+            });
+        }
+    }
+
+    /// Makes the repository typed in `input`, a row's, one of its chips
+    /// when it reads as one; one listed already only clears the field.
+    fn add_typed_repo(
+        &mut self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self
+            .workspace_rows
+            .iter_mut()
+            .find(|row| row.repo_input == *input)
+        else {
+            return;
+        };
+        let typed = input.read(cx).value().trim().to_owned();
+        if typed.is_empty() || workspaces::check_repo(&typed).is_err() {
+            return;
+        }
+        if !row
+            .repos
+            .iter()
+            .any(|repo| repo.eq_ignore_ascii_case(&typed))
+        {
+            row.repos.push(typed);
+        }
+        input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    /// Takes repository `repo` of row `ix` off its list, for its next save.
+    pub fn forget_repo(&mut self, ix: usize, repo: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.workspace_rows.get_mut(ix)
+            && repo < row.repos.len()
+        {
+            row.repos.remove(repo);
+            cx.notify();
+        }
     }
 
     /// The line under row `ix`'s directory about cloning into it, for tests.
@@ -1114,15 +1274,13 @@ impl SettingsPanel {
             .find(|machine| workspaces::machine_key(machine) == key)
     }
 
-    /// The URL git clones `entry`'s repository from, when its forge is
-    /// named: the config's, or the default one's in a fixtures run.
+    /// The URL git clones `entry`'s first repository on one forge from:
+    /// the config's, or the default one's in a fixtures run.
     fn remote_url(entry: &WorkspaceEntry, cx: &App) -> Option<String> {
-        let host = entry.host.as_deref()?;
-        let (owner, name) = entry.repo.trim().trim_matches('/').rsplit_once('/')?;
-        if owner.is_empty() || name.is_empty() {
-            return None;
-        }
-        let repo = RepoRef::new(host, owner, name);
+        let repo = entry
+            .repos
+            .iter()
+            .find_map(|repo| config::pinned_repo(repo))?;
         let session = Session::try_global(cx)?;
         Some(match session.read(cx).services() {
             Some(services) => services.config.remote_url(&repo),
@@ -1389,22 +1547,29 @@ impl SettingsPanel {
             .collect()
     }
 
-    /// Saves row `ix` to the config file when it is valid.
-    pub fn save_workspace(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// Saves row `ix` to the config file when it is valid; a repository
+    /// still being typed becomes a chip.
+    pub fn save_workspace(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let names = Self::machine_names(cx);
         let Some(workspaces) = Workspaces::global(cx) else {
             return;
         };
+        let others = self.other_names(ix, cx);
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
         let Some(row) = self.workspace_rows.get(ix) else {
             return;
         };
         let (id, entry) = (row.id, row.entry(cx));
-        if workspaces::validate(&entry, &names).is_err() {
+        if workspaces::validate(&entry, &names, &others).is_err() {
             return;
         }
+        let repos = entry.repos.clone();
         let id = workspaces.update(cx, |workspaces, cx| workspaces.save_entry(id, entry, cx));
         if let Some(row) = self.workspace_rows.get_mut(ix) {
             row.id = Some(id);
+            row.repos = repos;
+            row.repo_input
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
         }
         cx.notify();
     }
@@ -1442,7 +1607,9 @@ impl SettingsPanel {
         let save = matches!(state, RowState::Unsaved | RowState::Invalid(_)).then(|| {
             Button::new(("workspace-save", ix), "Save", ButtonKind::Primary)
                 .disabled(matches!(state, RowState::Invalid(_)))
-                .on_click(cx.listener(move |this, _, _, cx| this.save_workspace(ix, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.save_workspace(ix, window, cx)),
+                )
         });
         h_flex()
             .debug_selector(move || format!("workspace-state-{ix}"))
@@ -1459,6 +1626,69 @@ impl SettingsPanel {
             )
             .children(save)
             .into_any_element()
+    }
+
+    /// Row `ix`'s repositories as chips, each with its button to forget it,
+    /// and the field another one is typed in.
+    fn repo_chips(
+        &self,
+        t: &Theme,
+        ix: usize,
+        row: &WorkspaceRow,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let c = &t.colors;
+        let hover = c.hover;
+        let chips = row.repos.iter().enumerate().map(|(k, repo)| {
+            let forget = div()
+                .id(ElementId::Name(
+                    format!("workspace-{ix}-repo-{k}-forget").into(),
+                ))
+                .debug_selector(move || format!("workspace-{ix}-repo-{k}-forget"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .rounded(t.radius.sm)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.forget_repo(ix, k, cx)))
+                .child(
+                    Icon::new(IconName::Close)
+                        .size(px(12.0))
+                        .text_color(c.text_secondary),
+                );
+            h_flex()
+                .debug_selector(move || format!("workspace-{ix}-repo-{k}"))
+                .flex_none()
+                .gap(px(2.0))
+                .h(px(ui::CONTROL_HEIGHT))
+                .pl(px(8.0))
+                .pr(px(4.0))
+                .rounded(t.radius.sm)
+                .border_1()
+                .border_color(c.control_border)
+                .bg(c.field)
+                .small(t)
+                .text_color(c.text)
+                .child(repo.clone())
+                .child(forget)
+        });
+        h_flex()
+            .flex_wrap()
+            .gap(px(6.0))
+            .items_center()
+            .children(chips)
+            .child(
+                div()
+                    .w(px(240.0))
+                    .debug_selector(move || format!("workspace-repo-input-{ix}"))
+                    .child(
+                        Input::new(&row.repo_input)
+                            .h(px(ui::CONTROL_HEIGHT + 2.0))
+                            .text_size(t.fonts.interface.size_px()),
+                    ),
+            )
     }
 
     /// A directory input with its folder button on the left.
@@ -1679,11 +1909,21 @@ impl SettingsPanel {
                     })
                     .ok();
                 });
-            let host = row
-                .host
-                .as_deref()
-                .map(|host| format!("on {host}"))
-                .unwrap_or_else(|| "on any forge".to_owned());
+            let blocker = self.terminal_blocker(ix, &state, cx);
+            let terminal = Button::new(
+                ("workspace-terminal", ix),
+                "Open terminal",
+                ButtonKind::Ghost,
+            )
+            .disabled(blocker.is_some())
+            .on_click(cx.listener(move |this, _, _, cx| this.open_workspace_terminal(ix, cx)));
+            let terminal = div()
+                .id(("workspace-terminal-tip", ix))
+                .debug_selector(move || format!("workspace-terminal-{ix}"))
+                .when_some(blocker, |el, why| {
+                    el.tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
+                })
+                .child(terminal);
             let prompt = div()
                 .rounded(t.radius.md)
                 .border_1()
@@ -1709,20 +1949,41 @@ impl SettingsPanel {
                     c.border
                 })
                 .bg(c.surface_raised)
-                .child(
+                .child(Self::workspace_field(
+                    t,
+                    "Name",
                     h_flex()
                         .gap(px(8.0))
                         .items_center()
-                        .child(div().w(px(260.0)).child(input(&row.repo)))
-                        .child(div().tiny(t).text_color(c.text_muted).child(host))
+                        .child(
+                            div()
+                                .w(px(260.0))
+                                .debug_selector(move || format!("workspace-name-{ix}"))
+                                .child(input(&row.name)),
+                        )
                         .child(div().flex_1())
+                        .child(terminal)
                         .child(
                             Button::new(("workspace-remove", ix), "Remove", ButtonKind::Ghost)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_workspace(ix, cx);
                                 })),
                         ),
-                )
+                ))
+                .child(Self::workspace_field(
+                    t,
+                    "Repositories",
+                    self.repo_chips(t, ix, row, cx),
+                ))
+                .child(Self::workspace_field(
+                    t,
+                    "",
+                    div().tiny(t).text_color(c.text_muted).child(
+                        "Used for these repositories; picking this workspace for another \
+                         repository adds it. owner/name is that repository on any forge, \
+                         host/owner/name on that forge only.",
+                    ),
+                ))
                 .child(Self::workspace_field(t, "Machine", machine))
                 .child(Self::workspace_field(
                     t,

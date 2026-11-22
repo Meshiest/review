@@ -28,8 +28,8 @@ fn settings_with_many_machines(shell: &mut ShellWindow) -> Entity<SettingsPanel>
         workspaces.update(cx, |workspaces, cx| {
             workspaces.loaded(
                 vec![WorkspaceEntry {
-                    host: Some("github.com".into()),
-                    repo: "octo/widgets".into(),
+                    name: "widgets".into(),
+                    repos: vec!["github.com/octo/widgets".into()],
                     machine: "local".into(),
                     path: "~/src/widgets".into(),
                     ..WorkspaceEntry::default()

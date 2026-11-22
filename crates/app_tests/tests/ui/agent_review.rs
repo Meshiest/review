@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::agent::{ConfigCheck, SAFE_CLAUDE_FLAGS};
+use app::appearance::Appearance;
 use app::checklist::StepState;
 use app::claude_review::AgentReview;
 use app::claude_review::command::{ADDITIONAL_CLAUDE_MD, CONTEXT_FILE};
@@ -126,7 +127,8 @@ fn make_executable(_: &std::path::Path) {}
 /// worktree folders under `scratch`.
 fn install_workspace(shell: &mut ShellWindow, key: &PrKey, scratch: &Scratch, command: &str) {
     let entry = WorkspaceEntry {
-        repo: key.repo.path(),
+        name: key.repo.name.clone(),
+        repos: vec![key.repo.path()],
         machine: "local".into(),
         path: scratch.join("clone").to_string_lossy().into_owned(),
         command: Some(command.to_owned()),
@@ -229,8 +231,11 @@ fn without_a_workspace_the_settings_open_on_a_new_row(cx: &mut TestAppContext) {
             .workspace_entries(cx)
     });
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].repo, key.repo.path());
-    assert_eq!(rows[0].host.as_deref(), Some(key.repo.host.as_str()));
+    assert_eq!(rows[0].name, key.repo.name, "named after the repository");
+    assert_eq!(
+        rows[0].repos,
+        [format!("{}/{}", key.repo.host, key.repo.path())]
+    );
     assert_eq!(rows[0].machine, "local");
     assert!(shell.drawn("workspace-row-0"));
 
@@ -451,19 +456,21 @@ fn a_tool_call_adds_a_draft_from_claude_that_the_menu_lists(cx: &mut TestAppCont
 /// `buildbox`, and one for another repository, saved to `scratch`'s config.
 fn install_two_workspaces(shell: &mut ShellWindow, key: &PrKey, scratch: &Scratch) -> PathBuf {
     let local = WorkspaceEntry {
-        host: Some(key.repo.host.clone()),
-        repo: key.repo.path(),
+        name: "here".into(),
+        repos: vec![format!("{}/{}", key.repo.host, key.repo.path())],
         machine: "local".into(),
         path: scratch.join("clone").to_string_lossy().into_owned(),
         ..WorkspaceEntry::default()
     };
     let remote = WorkspaceEntry {
+        name: "buildbox".into(),
         machine: "buildbox".into(),
         path: "~/src/widgets".into(),
         ..local.clone()
     };
     let other = WorkspaceEntry {
-        repo: "someone/else".into(),
+        name: "elsewhere".into(),
+        repos: vec!["someone/else".into()],
         ..local.clone()
     };
     let file = scratch.join("config.toml");
@@ -488,6 +495,14 @@ fn launch_steps(shell: &mut ShellWindow, panel: &Entity<TerminalPanel>) -> Vec<(
     })
 }
 
+/// The workspace the settings make `key`'s repository's default.
+fn default_of(shell: &mut ShellWindow, key: &PrKey) -> Option<String> {
+    shell.update(|_, cx| {
+        let settings = &cx.global::<Appearance>().settings.workspaces;
+        app::workspaces::default_for(settings, &key.repo).map(str::to_owned)
+    })
+}
+
 #[gpui::test]
 fn the_menu_lists_the_repositorys_workspaces_and_saves_the_one_chosen(cx: &mut TestAppContext) {
     let scratch = Scratch::new("agent-review-menu");
@@ -496,27 +511,23 @@ fn the_menu_lists_the_repositorys_workspaces_and_saves_the_one_chosen(cx: &mut T
     let file = install_two_workspaces(&mut shell, &key, &scratch);
     shell.settle();
 
-    // Two match and neither is preferred: the button asks in its menu
-    // instead of starting one of them.
+    // Two list it and neither is its default: the button asks in its menu
+    // instead of starting one of them. The workspace for another
+    // repository is offered after them.
     shell.click("review-with-agent");
     assert!(terminal_panels(&mut shell).is_empty(), "nothing started");
     assert!(shell.drawn("agent-workspace-0"), "the menu asks");
     assert!(shell.drawn("agent-workspace-1"));
-    assert!(!shell.drawn("agent-workspace-2"), "only this repository's");
+    assert!(shell.drawn("agent-workspace-2"), "and offers the other one");
     assert!(shell.drawn("agent-workspace-settings"));
     assert!(!shell.drawn("worktree-state"), "no status line");
 
-    // Picking one there saves it as the repository's and starts it: on the
-    // invented buildbox, whose step fails with Retry.
+    // Picking one there makes it the repository's default and starts it:
+    // on the invented buildbox, whose step fails with Retry. It lists the
+    // repository already, so the config is not written.
     shell.click("agent-workspace-1");
-    let workspaces = shell.update(|_, cx| Workspaces::global(cx).expect("installed"));
-    shell.settle_until("the preference to be written", |cx| {
-        *workspaces.read(cx).state() == SaveState::Saved
-    });
-    let written = Config::parse(&std::fs::read_to_string(&file).expect("the config file"))
-        .expect("valid config");
-    let preferred: Vec<bool> = written.workspaces.iter().map(|w| w.preferred).collect();
-    assert_eq!(preferred, [false, true, false]);
+    assert_eq!(default_of(&mut shell, &key).as_deref(), Some("buildbox"));
+    assert!(!file.exists(), "nothing to write in the config");
     let panels = terminal_panels(&mut shell);
     assert_eq!(panels.len(), 1, "its tab opened");
     let panel = panels[0].1.clone();
@@ -539,8 +550,8 @@ fn the_menu_lists_the_repositorys_workspaces_and_saves_the_one_chosen(cx: &mut T
     assert!(shell.element("launch-retry").is_some(), "Retry");
     assert!(!shell.drawn("worktree-state"), "no status line");
 
-    // The chevron's menu checks the preferred one; choosing the other only
-    // moves the preference.
+    // The chevron's menu checks the default; choosing the other only
+    // moves the default.
     let entity = shell.shell.clone();
     let id = panels[0].0;
     shell.update(|window, cx| entity.update(cx, |shell, cx| shell.close_panel(id, window, cx)));
@@ -548,19 +559,70 @@ fn the_menu_lists_the_repositorys_workspaces_and_saves_the_one_chosen(cx: &mut T
     shell.click("review-with-agent-menu");
     assert!(shell.drawn("agent-workspace-0"));
     shell.click("agent-workspace-0");
-    shell.settle_until("the preference to be written", |cx| {
-        let workspaces = workspaces.read(cx);
-        *workspaces.state() == SaveState::Saved
-            && workspaces
-                .saved()
-                .first()
-                .is_some_and(|w| w.entry.preferred)
-    });
+    shell.settle();
     assert!(terminal_panels(&mut shell).is_empty(), "nothing started");
+    assert_eq!(default_of(&mut shell, &key).as_deref(), Some("here"));
+}
+
+#[gpui::test]
+fn picking_a_workspace_that_does_not_list_the_repository_adds_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("agent-review-remember");
+    let mut shell = open_shell(cx, Options::default());
+    let key = open_diff(&mut shell, 41);
+    let file = scratch.join("config.toml");
+    let elsewhere = WorkspaceEntry {
+        name: "fandom".into(),
+        repos: vec!["someone/else".into()],
+        machine: "buildbox".into(),
+        path: "~/dev/fandom/live-mcp".into(),
+        workdir: Some("~/dev/flabs".into()),
+        ..WorkspaceEntry::default()
+    };
+    let saved = file.clone();
+    shell.update(|_, cx| {
+        let workspaces = Workspaces::global(cx).expect("workspaces are installed");
+        workspaces.update(cx, |workspaces, cx| {
+            workspaces.set_storage(Storage::File(saved), cx);
+            workspaces.loaded(vec![elsewhere], cx);
+        });
+    });
+    shell.settle();
+
+    // None lists the repository: the button asks, offering the other one.
+    shell.click("review-with-agent");
+    assert!(terminal_panels(&mut shell).is_empty(), "nothing started");
+    assert!(shell.drawn("agent-workspace-0"), "the other workspace");
+    assert!(shell.drawn("agent-add-workspace"), "or a new one");
+    shell.click("agent-workspace-0");
+    let workspaces = shell.update(|_, cx| Workspaces::global(cx).expect("installed"));
+    shell.settle_until("the repository to be written", |cx| {
+        *workspaces.read(cx).state() == SaveState::Saved
+    });
+    let pinned = format!("{}/{}", key.repo.host, key.repo.path());
     let written = Config::parse(&std::fs::read_to_string(&file).expect("the config file"))
         .expect("valid config");
-    let preferred: Vec<bool> = written.workspaces.iter().map(|w| w.preferred).collect();
-    assert_eq!(preferred, [true, false, false]);
+    assert_eq!(written.workspaces.len(), 1);
+    assert_eq!(
+        written.workspaces[0].repos,
+        ["someone/else".to_owned(), pinned]
+    );
+    assert_eq!(default_of(&mut shell, &key).as_deref(), Some("fandom"));
+    assert_eq!(terminal_panels(&mut shell).len(), 1, "and it started there");
+
+    // From now on it is the repository's: the menu lists it first, checked.
+    close_terminals(&mut shell);
+    for (id, _) in terminal_panels(&mut shell) {
+        let entity = shell.shell.clone();
+        shell.update(|window, cx| entity.update(cx, |shell, cx| shell.close_panel(id, window, cx)));
+    }
+    shell.settle();
+    let used = shell.update(|_, cx| {
+        let workspaces = workspaces.read(cx);
+        workspaces
+            .for_repo(&key.repo, cx)
+            .map(|w| w.entry.name.clone())
+    });
+    assert_eq!(used.as_deref(), Some("fandom"));
 }
 
 #[gpui::test]
@@ -574,10 +636,7 @@ fn the_main_button_uses_the_preferred_workspace(cx: &mut TestAppContext) {
         let id = workspaces.read(cx).saved()[1].id;
         workspaces.update(cx, |workspaces, cx| workspaces.prefer(&key.repo, id, cx));
     });
-    let workspaces = shell.update(|_, cx| Workspaces::global(cx).expect("installed"));
-    shell.settle_until("the preference", |cx| {
-        *workspaces.read(cx).state() == SaveState::Saved
-    });
+    shell.settle();
 
     shell.click_element(SharedString::from("review-with-agent"));
     assert!(!shell.drawn("agent-workspace-0"), "no menu: it knows which");
@@ -810,6 +869,7 @@ fn the_editor_says_each_workspace_is_saved_and_never_keeps_one_for_a_run(cx: &mu
     shell.type_text("C:/src/new");
     let states = shell.update(|_, cx| panel.read(cx).workspace_states(cx));
     assert_eq!(states, [RowState::Saved, RowState::Unsaved]);
+    shell.scroll_into_view("workspace-state-1");
     shell.click_element(("workspace-save", 1usize));
     let workspaces = shell.update(|_, cx| Workspaces::global(cx).expect("installed"));
     shell.settle_until("the save", |cx| {
@@ -835,6 +895,7 @@ fn the_editor_says_each_workspace_is_saved_and_never_keeps_one_for_a_run(cx: &mu
         DirField::Repository.id()
     )));
     shell.type_text("2");
+    shell.scroll_into_view("workspace-state-1");
     shell.click_element(("workspace-save", 1usize));
     shell.settle_until("the failed save", |cx| {
         matches!(workspaces.read(cx).state(), SaveState::Failed(_))

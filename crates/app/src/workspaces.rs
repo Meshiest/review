@@ -1,8 +1,10 @@
 //! The workspaces "Review with agent" runs in: the machine, the repository's
 //! directory there, the agent's working directory, command and first
 //! prompt. They come from `[[workspaces]]` in `config.toml` and are edited
-//! on the settings page. A repository may have several; the one marked
-//! preferred (chosen in the button's menu) is the one a launch uses.
+//! on the settings page. Each lists the repositories it is used for, and
+//! picking one for another repository adds that one. A repository may have
+//! several; the one picked for it last (kept in the settings' `[workspaces]
+//! defaults`) is the one a launch uses.
 //!
 //! Every change is written to the config file, off the main thread, and
 //! only what the file holds is used: a change that cannot be written is
@@ -10,14 +12,17 @@
 //! config still loads at startup only). A fixtures run without a settings
 //! file keeps its workspaces in memory and writes nothing.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 
+use crate::appearance::{self, Appearance};
 use crate::claude_review::command::{self, check_template};
-use crate::config::{self, WorkspaceEntry};
+use crate::config::{self, WorkspaceEntry, repo_matches, repo_pattern};
 use crate::machines::{self, LOCAL_HOST};
 use crate::model::RepoRef;
+use crate::settings::WorkspaceSettings;
 use crate::terminals::CommandLine;
 
 /// A workspace's identity for this run, so a settings row follows its
@@ -46,12 +51,12 @@ pub enum SaveState {
 /// Which workspace a launch on a repository uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// None matches the repository.
+    /// There are no workspaces.
     Missing,
-    /// The preferred one, or the only one: its index.
+    /// The repository's default, or the only one that lists it: its index.
     One(usize),
-    /// Several match and none is preferred: their indexes, for the user to
-    /// choose.
+    /// Several list it and none is its default, or none lists it: those
+    /// that do, else every workspace, for the user to choose.
     Choose(Vec<usize>),
 }
 
@@ -248,7 +253,7 @@ impl Workspaces {
         &self.storage
     }
 
-    /// The saved workspaces that match `repo`.
+    /// The saved workspaces that list `repo`.
     #[must_use]
     pub fn matching(&self, repo: &RepoRef) -> Vec<&Stored> {
         self.saved
@@ -257,12 +262,21 @@ impl Workspaces {
             .collect()
     }
 
-    /// The saved workspace a launch on `repo` uses (see [`pick`]): `None`
-    /// when none or several without a preference match.
+    /// The saved workspaces that do not list `repo`, which its menu offers
+    /// too.
     #[must_use]
-    pub fn for_repo(&self, repo: &RepoRef) -> Option<&Stored> {
-        let entries: Vec<WorkspaceEntry> = self.entries().cloned().collect();
-        match pick(&entries, repo) {
+    pub fn others(&self, repo: &RepoRef) -> Vec<&Stored> {
+        self.saved
+            .iter()
+            .filter(|stored| !stored.entry.is_for(repo))
+            .collect()
+    }
+
+    /// The saved workspace a launch on `repo` uses (see [`pick`]): `None`
+    /// when the user has to choose.
+    #[must_use]
+    pub fn for_repo(&self, repo: &RepoRef, cx: &App) -> Option<&Stored> {
+        match self.pick(repo, cx) {
             Pick::One(ix) => self.saved.get(ix),
             Pick::Missing | Pick::Choose(_) => None,
         }
@@ -270,16 +284,27 @@ impl Workspaces {
 
     /// What a launch on `repo` does: see [`pick`].
     #[must_use]
-    pub fn pick(&self, repo: &RepoRef) -> Pick {
+    pub fn pick(&self, repo: &RepoRef, cx: &App) -> Pick {
         let entries: Vec<WorkspaceEntry> = self.entries().cloned().collect();
-        pick(&entries, repo)
+        pick(&entries, repo, &defaults(cx))
     }
 
-    /// Asks the settings page for a new row for `repo`, on this PC.
+    /// Asks the settings page for a new row for `repo`, on this PC, named
+    /// after it.
     pub fn request(&mut self, repo: &RepoRef, cx: &mut Context<Self>) {
+        let taken = |name: &str| {
+            self.wanted
+                .iter()
+                .any(|stored| stored.entry.name.eq_ignore_ascii_case(name))
+        };
+        let name = if taken(&repo.name) {
+            repo.path()
+        } else {
+            repo.name.clone()
+        };
         self.requested = Some(WorkspaceEntry {
-            host: Some(repo.host.clone()),
-            repo: repo.path(),
+            name,
+            repos: vec![repo_pattern(repo)],
             machine: LOCAL_HOST.to_owned(),
             ..WorkspaceEntry::default()
         });
@@ -293,7 +318,9 @@ impl Workspaces {
 
     /// Saves one row: `entry` replaces workspace `id`, or is added (as `id`
     /// when given, so a row whose first save failed keeps its identity).
-    /// Whether it is preferred stays as it was. Returns its identity.
+    /// An older config's preference stays as it was, and a new name stays
+    /// the default of the repositories the old one was. Returns its
+    /// identity.
     pub fn save_entry(
         &mut self,
         id: Option<WorkspaceId>,
@@ -304,7 +331,17 @@ impl Workspaces {
         match self.wanted.iter_mut().find(|stored| stored.id == id) {
             Some(stored) => {
                 entry.preferred = stored.entry.preferred;
+                let (from, to) = (stored.entry.name.clone(), entry.name.clone());
                 stored.entry = entry;
+                if from != to {
+                    change_defaults(cx, |defaults| {
+                        for name in defaults.values_mut() {
+                            if name.eq_ignore_ascii_case(&from) {
+                                name.clone_from(&to);
+                            }
+                        }
+                    });
+                }
             }
             None => self.wanted.push(Stored { id, entry }),
         }
@@ -312,38 +349,60 @@ impl Workspaces {
         id
     }
 
-    /// Removes workspace `id` from the config.
+    /// Removes workspace `id` from the config, and from the repositories it
+    /// is the default for.
     pub fn remove(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        if let Some(gone) = find_id(&self.wanted, id).map(|entry| entry.name.clone()) {
+            change_defaults(cx, |defaults| {
+                defaults.retain(|_, name| !name.eq_ignore_ascii_case(&gone));
+            });
+        }
         self.wanted.retain(|stored| stored.id != id);
         self.write(cx);
     }
 
-    /// Makes workspace `id` the one `repo` uses, and no other.
+    /// Makes workspace `id` the one `repo` uses: its default in the
+    /// settings, and listed in the workspace when it was not, which is
+    /// saved in the config.
     pub fn prefer(&mut self, repo: &RepoRef, id: WorkspaceId, cx: &mut Context<Self>) {
-        for stored in &mut self.wanted {
-            if stored.entry.is_for(repo) {
-                stored.entry.preferred = stored.id == id;
-            }
+        let Some(stored) = self.wanted.iter_mut().find(|stored| stored.id == id) else {
+            return;
+        };
+        let added = remember(&mut stored.entry, repo);
+        let name = stored.entry.name.clone();
+        change_defaults(cx, |defaults| set_default(defaults, repo, name));
+        if added {
+            self.write(cx);
+        } else {
+            cx.notify();
         }
-        self.write(cx);
     }
 
-    /// Makes workspace `id` the one its repository uses, as its menu under
-    /// "Review with agent" does: on its forge, or on any when it names none.
-    pub fn prefer_id(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        let Some(entry) = find_id(&self.wanted, id) else {
+    /// Moves an older config's `preferred` into the settings' defaults, for
+    /// each repository its workspace lists that has none yet, so the config
+    /// is written without it. Without settings it stays in the config.
+    fn move_preferences(&mut self, cx: &mut App) {
+        if !cx.has_global::<Appearance>() {
             return;
-        };
-        let Some((owner, name)) = entry.repo.trim_matches('/').rsplit_once('/') else {
+        }
+        if !self.wanted.iter().any(|stored| stored.entry.preferred) {
             return;
-        };
-        let repo = RepoRef::new(entry.host.as_deref().unwrap_or_default(), owner, name);
-        self.prefer(&repo, id, cx);
+        }
+        let entries: Vec<WorkspaceEntry> = self.entries_wanted().cloned().collect();
+        change_defaults(cx, |defaults| move_preferred(&entries, defaults));
+        for stored in &mut self.wanted {
+            stored.entry.preferred = false;
+        }
+    }
+
+    fn entries_wanted(&self) -> impl Iterator<Item = &WorkspaceEntry> {
+        self.wanted.iter().map(|stored| &stored.entry)
     }
 
     /// Writes `wanted` to the file in the background; a change made while
     /// one write runs is written after it.
     fn write(&mut self, cx: &mut Context<Self>) {
+        self.move_preferences(cx);
         let path = match &self.storage {
             Storage::File(path) => path.clone(),
             Storage::Memory => {
@@ -415,54 +474,156 @@ fn find_id(stored: &[Stored], id: WorkspaceId) -> Option<&WorkspaceEntry> {
         .map(|stored| &stored.entry)
 }
 
-/// Which of `entries` a launch on `repo` uses: the preferred one among
-/// those that match, else the only one that matches; with several and
-/// none preferred, the user chooses.
+/// The settings' per-repository defaults, empty without settings.
+fn defaults(cx: &App) -> WorkspaceSettings {
+    cx.try_global::<Appearance>()
+        .map(|state| state.settings.workspaces.clone())
+        .unwrap_or_default()
+}
+
+/// Changes the settings' per-repository defaults, when there are settings.
+fn change_defaults(cx: &mut App, change: impl FnOnce(&mut BTreeMap<String, String>)) {
+    if cx.has_global::<Appearance>() {
+        appearance::update_quiet(cx, |settings| change(&mut settings.workspaces.defaults));
+    }
+}
+
+/// Lists `repo` in `entry` when it does not list it yet, as
+/// `host/owner/name`; returns whether it did that.
+pub fn remember(entry: &mut WorkspaceEntry, repo: &RepoRef) -> bool {
+    if entry.is_for(repo) {
+        return false;
+    }
+    entry.repos.push(repo_pattern(repo));
+    true
+}
+
+/// Makes `name` `repo`'s default workspace in `defaults`, in place of any
+/// other key that names the repository.
+pub fn set_default(defaults: &mut BTreeMap<String, String>, repo: &RepoRef, name: String) {
+    defaults.retain(|pattern, _| !repo_matches(pattern, repo));
+    defaults.insert(repo_pattern(repo), name);
+}
+
+/// An older config's `preferred` workspaces as `defaults`: each the
+/// default of the repositories it lists that have none yet.
+pub fn move_preferred(entries: &[WorkspaceEntry], defaults: &mut BTreeMap<String, String>) {
+    for entry in entries.iter().filter(|entry| entry.preferred) {
+        for repo in &entry.repos {
+            let repo = repo.trim().trim_matches('/');
+            if !defaults.keys().any(|key| key.eq_ignore_ascii_case(repo)) {
+                defaults.insert(repo.to_owned(), entry.name.clone());
+            }
+        }
+    }
+}
+
+/// The name of `repo`'s default workspace in `defaults`: under its own
+/// `host/owner/name` before an older workspace's `owner/name`.
 #[must_use]
-pub fn pick(entries: &[WorkspaceEntry], repo: &RepoRef) -> Pick {
+pub fn default_for<'a>(defaults: &'a WorkspaceSettings, repo: &RepoRef) -> Option<&'a str> {
+    defaults
+        .defaults
+        .iter()
+        .filter(|(pattern, _)| repo_matches(pattern, repo))
+        .max_by_key(|(pattern, _)| pattern.matches('/').count())
+        .map(|(_, name)| name.as_str())
+}
+
+/// Which of `entries` a launch on `repo` uses: among those that list it,
+/// its default in `defaults`, else one an older config prefers, else the
+/// only one; with several, or with none listing it, the user chooses.
+#[must_use]
+pub fn pick(entries: &[WorkspaceEntry], repo: &RepoRef, defaults: &WorkspaceSettings) -> Pick {
     let matching: Vec<usize> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.is_for(repo))
         .map(|(ix, _)| ix)
         .collect();
-    if let Some(&ix) = matching.iter().find(|&&ix| entries[ix].preferred) {
+    let default = default_for(defaults, repo);
+    let named = |ix: usize| default.is_some_and(|name| entries[ix].name.eq_ignore_ascii_case(name));
+    let chosen = matching.iter().find(|&&ix| named(ix));
+    if let Some(&ix) = chosen.or_else(|| matching.iter().find(|&&ix| entries[ix].preferred)) {
         return Pick::One(ix);
     }
     match matching.as_slice() {
-        [] => Pick::Missing,
+        [] if entries.is_empty() => Pick::Missing,
+        [] => Pick::Choose((0..entries.len()).collect()),
         [one] => Pick::One(*one),
         _ => Pick::Choose(matching),
     }
 }
 
-/// How the button's menu names a workspace: its machine and directory, and
-/// the forge when it names one.
+/// How the button's menu names a workspace: its name, machine and
+/// directory.
 #[must_use]
 pub fn describe(entry: &WorkspaceEntry) -> String {
+    format!("{} \u{b7} {}", entry.name, place(entry))
+}
+
+/// Where a workspace is: its machine and directory.
+#[must_use]
+pub fn place(entry: &WorkspaceEntry) -> String {
     let machine = if entry.machine == LOCAL_HOST {
         machines::THIS_PC
     } else {
         entry.machine.as_str()
     };
-    match &entry.host {
-        Some(host) => format!("{machine}: {} ({host})", entry.path),
-        None => format!("{machine}: {}", entry.path),
+    format!("{machine}: {}", entry.path)
+}
+
+/// What is wrong with one of a workspace's repositories, if anything: it
+/// is `owner/name` or `host/owner/name`, where a GitLab owner may be a
+/// nested group.
+///
+/// # Errors
+/// The problem, naming the field.
+pub fn check_repo(repo: &str) -> Result<(), String> {
+    let trimmed = repo.trim().trim_matches('/');
+    let mut parts = trimmed.split('/');
+    let named = trimmed.contains('/') && parts.all(|part| !part.is_empty());
+    if !named || trimmed.contains(char::is_whitespace) {
+        return Err(format!(
+            "Repositories: {} is not owner/name or host/owner/name.",
+            repo.trim()
+        ));
     }
+    Ok(())
 }
 
 /// What is wrong with `entry`, if anything: `machines` are the machine
-/// names the settings offer (`local` for this PC).
+/// names the settings offer (`local` for this PC), `others` the other
+/// workspaces' names.
 ///
 /// # Errors
 /// The first problem, for the row.
-pub fn validate(entry: &WorkspaceEntry, machines: &[String]) -> Result<(), String> {
-    let repo = entry.repo.trim().trim_matches('/');
-    let named = repo
-        .rsplit_once('/')
-        .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty());
-    if !named || repo.contains(char::is_whitespace) {
-        return Err("The repository is owner/name.".to_owned());
+pub fn validate(
+    entry: &WorkspaceEntry,
+    machines: &[String],
+    others: &[&str],
+) -> Result<(), String> {
+    let name = entry.name.trim();
+    if name.is_empty() {
+        return Err("The name is empty.".to_owned());
+    }
+    if name.contains(char::is_control) {
+        return Err("The name has control characters.".to_owned());
+    }
+    if others
+        .iter()
+        .any(|other| other.trim().eq_ignore_ascii_case(name))
+    {
+        return Err(format!("The name: another workspace is named {name}."));
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for repo in &entry.repos {
+        check_repo(repo)?;
+        let key = repo.trim().trim_matches('/').to_ascii_lowercase();
+        if seen.contains(&key) {
+            return Err(format!("Repositories: {} is listed twice.", repo.trim()));
+        }
+        seen.push(key);
     }
     if !machines.contains(&entry.machine) {
         return Err(format!("{} is not a machine listed here.", entry.machine));
@@ -506,10 +667,20 @@ mod tests {
 
     fn entry(repo: &str, machine: &str, path: &str) -> WorkspaceEntry {
         WorkspaceEntry {
-            repo: repo.into(),
+            name: format!("{repo} on {machine}"),
+            repos: vec![repo.into()],
             machine: machine.into(),
             path: path.into(),
             ..WorkspaceEntry::default()
+        }
+    }
+
+    fn defaults(pairs: &[(&str, &str)]) -> WorkspaceSettings {
+        WorkspaceSettings {
+            defaults: pairs
+                .iter()
+                .map(|(repo, name)| ((*repo).to_owned(), (*name).to_owned()))
+                .collect(),
         }
     }
 
@@ -535,20 +706,55 @@ mod tests {
     #[test]
     fn rows_are_checked_before_they_are_saved() {
         let machines = ["local".to_owned(), "devbox".to_owned()];
+        let none: [&str; 0] = [];
         assert_eq!(
-            validate(&entry("o/r", "local", "C:/src/r"), &machines),
+            validate(&entry("o/r", "local", "C:/src/r"), &machines, &none),
             Ok(())
         );
-        let nested = WorkspaceEntry {
-            host: Some("gitlab.com".into()),
-            ..entry("group/sub/r", "devbox", "~/r")
+        let fandom = WorkspaceEntry {
+            name: "fandom".into(),
+            repos: vec!["gitlab.com/group/sub/r".into(), "o/live-mcp".into()],
+            ..entry("o/r", "devbox", "~/r")
         };
-        assert_eq!(validate(&nested, &machines), Ok(()));
+        assert_eq!(validate(&fandom, &machines, &["other"]), Ok(()));
+        let unlisted = WorkspaceEntry {
+            repos: Vec::new(),
+            ..fandom.clone()
+        };
+        assert_eq!(
+            validate(&unlisted, &machines, &none),
+            Ok(()),
+            "no repositories yet"
+        );
+        assert!(
+            validate(&fandom, &machines, &["Fandom"])
+                .is_err_and(|why| why.contains("name") && why.contains("another")),
+            "names are unique ignoring case"
+        );
         for (bad, says) in [
-            (entry("r", "local", "/r"), "owner/name"),
-            (entry("o/", "local", "/r"), "owner/name"),
+            (
+                WorkspaceEntry {
+                    name: "  ".into(),
+                    ..entry("o/r", "local", "/r")
+                },
+                "name is empty",
+            ),
+            (
+                entry("r", "local", "/r"),
+                "Repositories: r is not owner/name",
+            ),
+            (entry("o/", "local", "/r"), "Repositories"),
+            (entry("a//b", "local", "/r"), "Repositories"),
+            (entry("o/my repo", "local", "/r"), "Repositories"),
+            (
+                WorkspaceEntry {
+                    repos: vec!["o/r".into(), "O/R/".into()],
+                    ..entry("o/r", "local", "/r")
+                },
+                "listed twice",
+            ),
             (entry("o/r", "elsewhere", "/r"), "not a machine"),
-            (entry("o/r", "local", "  "), "empty"),
+            (entry("o/r", "local", "  "), "directory is empty"),
             (
                 WorkspaceEntry {
                     prompt: Some("review {title}".into()),
@@ -571,56 +777,137 @@ mod tests {
                 "command",
             ),
         ] {
-            let error = validate(&bad, &machines).unwrap_err();
+            let error = validate(&bad, &machines, &none).unwrap_err();
             assert!(error.contains(says), "{bad:?}: {error}");
         }
     }
 
     #[test]
-    fn a_launch_uses_the_preferred_workspace_or_the_only_one() {
+    fn a_launch_uses_the_repositorys_default_or_its_only_workspace() {
         let repo = RepoRef::new("github.com", "o", "r");
+        let none = WorkspaceSettings::default();
         let other = entry("o/other", "local", "/x");
         let any_forge = entry("o/r", "local", "/any");
-        let on_github = WorkspaceEntry {
-            host: Some("github.com".into()),
-            ..entry("o/r", "devbox", "/github")
-        };
-        let on_gitlab = WorkspaceEntry {
-            host: Some("gitlab.com".into()),
-            ..entry("o/r", "local", "/gitlab")
-        };
-        assert_eq!(pick(std::slice::from_ref(&other), &repo), Pick::Missing);
+        let on_github = entry("github.com/o/r", "devbox", "/github");
+        let on_gitlab = entry("gitlab.com/o/r", "local", "/gitlab");
+        assert_eq!(pick(&[], &repo, &none), Pick::Missing);
+        assert_eq!(
+            pick(std::slice::from_ref(&other), &repo, &none),
+            Pick::Choose(vec![0]),
+            "none lists it: every workspace is offered"
+        );
         assert_eq!(
             pick(
                 &[other.clone(), any_forge.clone(), on_gitlab.clone()],
-                &repo
+                &repo,
+                &none
             ),
             Pick::One(1),
             "the only match; another forge's does not count"
         );
         let several = [other.clone(), any_forge.clone(), on_github.clone()];
-        assert_eq!(pick(&several, &repo), Pick::Choose(vec![1, 2]));
+        assert_eq!(pick(&several, &repo, &none), Pick::Choose(vec![1, 2]));
+        let chosen = defaults(&[("github.com/o/r", &on_github.name.to_uppercase())]);
+        assert_eq!(
+            pick(&several, &repo, &chosen),
+            Pick::One(2),
+            "the default wins"
+        );
+        let elsewhere = defaults(&[("github.com/o/r", &other.name)]);
+        assert_eq!(
+            pick(&several, &repo, &elsewhere),
+            Pick::Choose(vec![1, 2]),
+            "a default that does not list the repository does not count"
+        );
         let preferred = WorkspaceEntry {
             preferred: true,
             ..on_github.clone()
         };
+        let older = [other, any_forge.clone(), preferred];
         assert_eq!(
-            pick(&[other, any_forge, preferred], &repo),
+            pick(&older, &repo, &none),
             Pick::One(2),
-            "the preference wins"
+            "an older config's preference"
+        );
+        let either = defaults(&[
+            ("o/r", &on_github.name),
+            ("github.com/o/r", &any_forge.name),
+        ]);
+        assert_eq!(
+            pick(&older, &repo, &either),
+            Pick::One(1),
+            "the default under host/owner/name before owner/name, and before a preference"
         );
     }
 
     #[test]
-    fn workspaces_describe_their_machine_and_directory() {
+    fn picking_a_workspace_remembers_the_repository_and_makes_it_the_default() {
+        let repo = RepoRef::new("gitlab.com", "group/sub", "live-mcp");
+        let mut fandom = WorkspaceEntry {
+            name: "fandom".into(),
+            repos: Vec::new(),
+            ..entry("", "fandom", "~/dev/fandom/live-mcp")
+        };
+        assert!(remember(&mut fandom, &repo));
+        assert_eq!(fandom.repos, ["gitlab.com/group/sub/live-mcp"]);
+        assert!(!remember(&mut fandom, &repo), "listed once");
+        let mut listed = entry("group/sub/live-mcp", "local", "/x");
+        assert!(
+            !remember(&mut listed, &repo),
+            "owner/name lists it on any forge"
+        );
+
+        let mut map = defaults(&[("group/sub/live-mcp", "older"), ("o/n", "kept")]).defaults;
+        set_default(&mut map, &repo, "fandom".into());
+        assert_eq!(
+            map,
+            defaults(&[("gitlab.com/group/sub/live-mcp", "fandom"), ("o/n", "kept")]).defaults,
+            "one key per repository"
+        );
+    }
+
+    #[test]
+    fn an_older_preference_becomes_the_default_of_its_repositories() {
+        let preferred = WorkspaceEntry {
+            preferred: true,
+            ..entry("o/a", "devbox", "/a")
+        };
+        let plain = entry("o/b", "local", "/b");
+        let mut map = defaults(&[("O/A", "picked since")]).defaults;
+        move_preferred(&[preferred.clone(), plain], &mut map);
+        assert_eq!(
+            map,
+            defaults(&[("O/A", "picked since")]).defaults,
+            "a default stays"
+        );
+        let mut map = BTreeMap::new();
+        let two = WorkspaceEntry {
+            repos: vec!["o/a".into(), "gitlab.com/o/c/".into()],
+            ..preferred
+        };
+        move_preferred(std::slice::from_ref(&two), &mut map);
+        assert_eq!(
+            map,
+            defaults(&[("o/a", &two.name), ("gitlab.com/o/c", &two.name)]).defaults
+        );
+        let migrated = WorkspaceSettings { defaults: map };
+        let entries = [entry("o/a", "local", "/x"), two];
+        assert_eq!(
+            pick(&entries, &RepoRef::new("github.com", "o", "a"), &migrated),
+            Pick::One(1)
+        );
+    }
+
+    #[test]
+    fn workspaces_describe_their_name_machine_and_directory() {
         assert_eq!(
             describe(&entry("o/r", "local", "C:/src/r")),
-            format!("{}: C:/src/r", machines::THIS_PC)
+            format!("o/r on local \u{b7} {}: C:/src/r", machines::THIS_PC)
         );
         let remote = WorkspaceEntry {
-            host: Some("gitlab.com".into()),
+            name: "fandom".into(),
             ..entry("o/r", "devbox", "~/r")
         };
-        assert_eq!(describe(&remote), "devbox: ~/r (gitlab.com)");
+        assert_eq!(describe(&remote), "fandom \u{b7} devbox: ~/r");
     }
 }

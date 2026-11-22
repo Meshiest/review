@@ -330,6 +330,24 @@ impl TerminalSpec {
         }
     }
 
+    /// A shell on `machine` in `dir`, a workspace's directory there: on this
+    /// PC with a leading `~` as the home directory, over SSH relative to the
+    /// home directory the login starts in, since a quoted `~` is not
+    /// expanded.
+    #[must_use]
+    pub fn shell_in(machine: &Machine, dir: &str) -> Self {
+        let dir = dir.trim();
+        let cwd = if machine.is_local() {
+            path_text(&worktrees::expand_home(dir))
+        } else {
+            repo::shell::home_relative(dir).to_owned()
+        };
+        Self {
+            cwd: Some(cwd),
+            ..Self::shell_on(machine)
+        }
+    }
+
     /// A shell on `machine` that runs the forge CLI's login for `host`, the
     /// way back from an auth error. `None` when `host` is not a plain host
     /// name (with an optional port), since it goes into a command line.
@@ -989,6 +1007,14 @@ impl Terminals {
             }
             Purpose::OpenOn(key) => self.open_on(key, machine, picker.at, cx),
         }
+    }
+
+    /// Opens a terminal running `spec`, as `at` says.
+    pub fn open_terminal(&mut self, spec: TerminalSpec, at: Where, cx: &mut Context<Self>) {
+        cx.emit(TerminalsEvent::Open {
+            spec: Box::new(spec),
+            at,
+        });
     }
 
     /// Opens a tab with the steps, makes the pull request's worktree on
@@ -2016,6 +2042,26 @@ mod tests {
             "{}",
             config.args[3]
         );
+    }
+
+    #[test]
+    fn a_workspace_terminal_starts_in_its_directory() {
+        let remote = TerminalSpec::shell_in(&devbox(), " ~/dev/fandom/live-mcp ");
+        assert_eq!(remote.cwd.as_deref(), Some("dev/fandom/live-mcp"));
+        assert_eq!(remote.command, None);
+        let config = remote.session_config_with(&on_path).unwrap();
+        assert!(
+            config.args[3].starts_with("cd dev/fandom/live-mcp && exec "),
+            "{}",
+            config.args[3]
+        );
+        let home = dirs::home_dir().expect("a home directory");
+        let local = TerminalSpec::shell_in(&Machine::this_pc(None), "~/src/r");
+        assert_eq!(
+            local.cwd,
+            Some(home.join("src/r").to_string_lossy().into_owned())
+        );
+        assert_eq!(local.host, None);
     }
 
     #[test]

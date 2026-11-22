@@ -347,6 +347,29 @@ impl ShellWindow {
         self.settle();
     }
 
+    /// Turns the wheel over the element with this `debug_selector` until it
+    /// is in the middle of the window, clear of the headers and the status
+    /// bar, as a user scrolls to a control below the fold; one the panel
+    /// cannot scroll further stays where it is.
+    pub fn scroll_into_view(&mut self, selector: &'static str) {
+        /// How far from the window's top and bottom edges counts as hidden.
+        const MARGIN: f32 = 120.0;
+        for _ in 0..8 {
+            let bounds = self.bounds_of(selector);
+            let height = self.cx.update(|window, _| window.viewport_size().height);
+            let clear = bounds.top() >= px(MARGIN) && bounds.bottom() <= height - px(MARGIN);
+            if clear {
+                return;
+            }
+            let middle = height / 2.0;
+            let by = f32::from(bounds.center().y - middle);
+            self.scroll_at(point(bounds.center().x, middle), by);
+            if self.bounds_of(selector) == bounds {
+                return;
+            }
+        }
+    }
+
     /// The sidebar the sections draw.
     pub fn sidebar(&mut self) -> Entity<app::sidebar::Sidebar> {
         self.cx.update(|_, cx| app::sidebar::Sidebar::global(cx))

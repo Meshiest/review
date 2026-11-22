@@ -262,9 +262,9 @@ fn menu_item(selector: &'static str, label: &'static str) -> PopupMenuItem {
     })
 }
 
-/// A row per workspace: its repository, then its machine and directory; a
-/// star on the preferred one. Its right-click menu opens a terminal there,
-/// edits it in the settings or makes it the preferred one.
+/// A row per workspace: its name, then its machine and directory and the
+/// repositories it remembers. Its right-click menu opens a terminal there or
+/// edits it in the settings.
 pub fn workspaces_body(t: &Theme, cx: &App) -> AnyElement {
     let c = &t.colors;
     let stored = Workspaces::global(cx)
@@ -283,19 +283,12 @@ pub fn workspaces_body(t: &Theme, cx: &App) -> AnyElement {
     let hover = c.hover;
     let rows = stored.into_iter().enumerate().map(|(ix, stored)| {
         let (id, entry) = (stored.id, stored.entry);
-        let place = workspaces::describe(&entry);
-        let mark = if entry.preferred {
-            Icon::new(IconName::Star)
-                .size(px(12.0))
-                .text_color(c.accent_fg)
-                .into_any_element()
-        } else {
-            div().size(px(12.0)).into_any_element()
-        };
-        let repo = entry.repo.clone();
+        let place = workspaces::place(&entry);
+        let name = entry.name.clone();
+        let repos = entry.repos.join(", ");
         h_flex()
-            .id(("workspace-row", ix))
-            .debug_selector(move || format!("workspace-row-{ix}"))
+            .id(("remote-workspace", ix))
+            .debug_selector(move || format!("remote-workspace-{ix}"))
             .py(px(4.0))
             .px(px(10.0))
             .gap(px(8.0))
@@ -304,18 +297,10 @@ pub fn workspaces_body(t: &Theme, cx: &App) -> AnyElement {
             .hover(move |s| s.bg(hover))
             .on_click(move |_, window, cx| edit_in_settings(id, window, cx))
             .child(
-                div()
-                    .flex_none()
-                    .when(entry.preferred, |el| {
-                        el.debug_selector(move || format!("workspace-preferred-{ix}"))
-                    })
-                    .child(mark),
-            )
-            .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_color(c.text).child(repo))
+                    .child(div().truncate().text_color(c.text).child(name))
                     .child(
                         div()
                             .truncate()
@@ -323,7 +308,17 @@ pub fn workspaces_body(t: &Theme, cx: &App) -> AnyElement {
                             .tiny(t)
                             .text_color(c.text_muted)
                             .child(place),
-                    ),
+                    )
+                    .when(!repos.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .debug_selector(move || format!("remote-workspace-repos-{ix}"))
+                                .truncate()
+                                .tiny(t)
+                                .text_color(c.text_muted)
+                                .child(repos),
+                        )
+                    }),
             )
             .context_menu(move |menu, _, cx| workspace_menu(menu, id, &entry, cx))
             .into_any_element()
@@ -351,15 +346,6 @@ fn workspace_menu(menu: PopupMenu, id: WorkspaceId, entry: &WorkspaceEntry, cx: 
     .item(
         menu_item("workspace-edit", "Edit in Settings")
             .on_click(move |_, window, cx| edit_in_settings(id, window, cx)),
-    )
-    .item(
-        menu_item("workspace-prefer", "Make preferred")
-            .disabled(entry.preferred)
-            .on_click(move |_, _, cx| {
-                if let Some(workspaces) = Workspaces::global(cx) {
-                    workspaces.update(cx, |workspaces, cx| workspaces.prefer_id(id, cx));
-                }
-            }),
     )
 }
 

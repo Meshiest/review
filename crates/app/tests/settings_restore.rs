@@ -69,6 +69,9 @@ fn changed() -> Settings {
         remotes: app::settings::RemotesSettings {
             hidden_hosts: vec!["devbox".into()],
         },
+        workspaces: app::settings::WorkspaceSettings {
+            defaults: [("gitlab.com/g/flabs".to_owned(), "fandom".to_owned())].into(),
+        },
     }
 }
 

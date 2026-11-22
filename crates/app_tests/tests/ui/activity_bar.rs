@@ -2,8 +2,9 @@
 //! each keeps its own layout, across restarts too; the view shown hides and
 //! shows the sidebar; the cog opens the settings; Merges counts the reviews
 //! waiting. Remotes lists the workspaces and the machines, with each one's
-//! terminals; a hidden host leaves the list (not the picker) until "Show
-//! hidden hosts" brings it back, and `settings.toml` keeps it hidden.
+//! terminals; a host's menu starts a workspace on it in the settings; a
+//! hidden host leaves the list (not the picker) until "Show hidden hosts"
+//! brings it back, and `settings.toml` keeps it hidden.
 
 use std::time::Duration;
 
@@ -70,24 +71,26 @@ fn right_click(shell: &mut ShellWindow, selector: &str) {
     shell.settle();
 }
 
-fn workspace(repo: &str, machine: &str, path: &str) -> WorkspaceEntry {
+fn workspace(name: &str, repos: &[&str], machine: &str, path: &str) -> WorkspaceEntry {
     WorkspaceEntry {
-        repo: repo.into(),
+        name: name.into(),
+        repos: repos.iter().map(|&repo| repo.into()).collect(),
         machine: machine.into(),
         path: path.into(),
         ..WorkspaceEntry::default()
     }
 }
 
-/// Two workspaces of one repository, none preferred, kept in memory.
+/// Two workspaces of one repository, the second remembering one more, kept
+/// in memory.
 fn load_workspaces(shell: &mut ShellWindow) -> Entity<Workspaces> {
     shell.update(|_, cx| {
         let workspaces = Workspaces::global(cx).expect("workspaces are installed");
         workspaces.update(cx, |workspaces, cx| {
             workspaces.loaded(
                 vec![
-                    workspace("o/a", "local", "C:/src/a"),
-                    workspace("o/a", "buildbox", "~/src/a"),
+                    workspace("here", &[], "local", "C:/src/a"),
+                    workspace("there", &["o/a", "o/b"], "buildbox", "~/src/a"),
                 ],
                 cx,
             );
@@ -96,15 +99,8 @@ fn load_workspaces(shell: &mut ShellWindow) -> Entity<Workspaces> {
     })
 }
 
-fn preferred(shell: &mut ShellWindow, workspaces: &Entity<Workspaces>) -> Vec<bool> {
-    shell.update(|_, cx| {
-        workspaces
-            .read(cx)
-            .wanted()
-            .iter()
-            .map(|stored| stored.entry.preferred)
-            .collect()
-    })
+fn settings_panel(shell: &mut ShellWindow) -> Entity<SettingsPanel> {
+    shell.update(|_, cx| SettingsPanel::existing(cx).expect("the settings are open"))
 }
 
 #[gpui::test]
@@ -212,37 +208,28 @@ fn remotes_lists_the_workspaces_and_the_machines(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
     let workspaces = load_workspaces(&mut shell);
     shell.click("activity-remotes");
-    assert!(shell.drawn("workspace-row-0"));
-    assert!(shell.drawn("workspace-row-1"));
-    assert!(!shell.drawn("workspace-preferred-0"), "none preferred yet");
+    assert!(shell.drawn("remote-workspace-0"));
+    assert!(shell.drawn("remote-workspace-1"));
+    assert!(
+        !shell.drawn("remote-workspace-repos-0"),
+        "it remembers none"
+    );
+    assert!(shell.drawn("remote-workspace-repos-1"));
     for host in ["This PC", "buildbox", "mac-mini"] {
         assert!(shell.drawn(&format!("host-row-{host}")), "{host} is listed");
     }
-
-    // Make preferred, as the menu under Review with agent does.
-    right_click(&mut shell, "workspace-row-1");
-    shell.click("workspace-prefer");
-    assert_eq!(preferred(&mut shell, &workspaces), [false, true]);
-    assert!(shell.drawn("workspace-preferred-1"), "marked");
-    right_click(&mut shell, "workspace-row-0");
-    shell.click("workspace-prefer");
-    assert_eq!(
-        preferred(&mut shell, &workspaces),
-        [true, false],
-        "only one"
+    right_click(&mut shell, "remote-workspace-1");
+    assert!(
+        !shell.drawn("workspace-prefer"),
+        "a default is per repository"
     );
 
-    // Edit in Settings: the settings, with the keys in its directory.
-    right_click(&mut shell, "workspace-row-1");
+    // Edit in Settings: the settings, with the keys in its name.
     shell.click("workspace-edit");
     assert!(shell.shown_tabs().iter().any(|tab| tab == "Settings"));
     let id = shell.update(|_, cx| workspaces.read(cx).wanted()[1].id);
-    let focused = shell.update(|window, cx| {
-        SettingsPanel::existing(cx)
-            .expect("the settings are open")
-            .read(cx)
-            .workspace_has_focus(id, window, cx)
-    });
+    let panel = settings_panel(&mut shell);
+    let focused = shell.update(|window, cx| panel.read(cx).workspace_has_focus(id, window, cx));
     assert!(focused, "its row has the keys");
 }
 
@@ -251,15 +238,11 @@ fn a_click_on_a_workspace_edits_it_in_the_settings(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
     let workspaces = load_workspaces(&mut shell);
     shell.click("activity-remotes");
-    shell.click("workspace-row-0");
+    shell.click("remote-workspace-0");
     assert!(shell.shown_tabs().iter().any(|tab| tab == "Settings"));
     let id = shell.update(|_, cx| workspaces.read(cx).wanted()[0].id);
-    let focused = shell.update(|window, cx| {
-        SettingsPanel::existing(cx)
-            .expect("the settings are open")
-            .read(cx)
-            .workspace_has_focus(id, window, cx)
-    });
+    let panel = settings_panel(&mut shell);
+    let focused = shell.update(|window, cx| panel.read(cx).workspace_has_focus(id, window, cx));
     assert!(focused, "as Edit in Settings does");
 }
 
