@@ -14,7 +14,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::Utc;
 use diff::{Anchor, Block, BlockId, FileIx, Reveals, Side};
 use diff_view::Rail;
 use forge::ResolveMode;
@@ -37,7 +36,6 @@ pub mod thread_menu;
 
 use self::comment_menu::{CommentMenu, comment_url};
 use self::thread_menu::{Origin, ThreadMenu};
-use crate::model::relative_time;
 use crate::references::{self, RefContext};
 use crate::session::Session;
 use crate::suggestions::{self, Offer, SuggestionKey};
@@ -330,11 +328,6 @@ pub fn preview(thread: &Thread) -> String {
         .first()
         .map(|c| c.body.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
-}
-
-pub fn ago(comment: &Comment) -> String {
-    let minutes = (Utc::now() - comment.created_at).num_minutes().max(0);
-    relative_time(u32::try_from(minutes).unwrap_or(u32::MAX))
 }
 
 /// The fold indicator of a thread; the row it sits in, or the control
@@ -1040,11 +1033,13 @@ impl ThreadCards {
                         .child(comment.author.login.clone()),
                 )
                 .child(
-                    div()
-                        .flex_none()
-                        .small(t)
-                        .text_color(c.text_muted)
-                        .child(ago(comment)),
+                    ui::time(
+                        SharedString::from(format!("thread-time-{}", comment.id)),
+                        comment.created_at,
+                    )
+                    .flex_none()
+                    .small(t)
+                    .text_color(c.text_muted),
                 );
             let head = if k == 0 {
                 let head = head
@@ -1290,6 +1285,7 @@ fn failure(state: Option<&ActionState>) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
     use forge::model::{CommentId, LineRef, Position, User};
 
     fn thread(side: forge::model::Side, start: Option<u32>, line: u32) -> Thread {

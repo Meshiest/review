@@ -154,6 +154,9 @@ pub struct Check {
     pub name: SharedString,
     pub state: CiState,
     pub detail: SharedString,
+    /// When it started and finished, for the tooltip on its detail.
+    pub started_at: Option<Timestamp>,
+    pub completed_at: Option<Timestamp>,
 }
 
 impl Check {
@@ -178,6 +181,8 @@ impl Check {
             name: name.into(),
             state: run.state,
             detail: detail.into(),
+            started_at: run.started_at,
+            completed_at: run.completed_at,
         }
     }
 }
@@ -268,11 +273,6 @@ impl PullRequest {
             self.forge.sigil(),
             self.key.number
         )
-    }
-
-    pub fn minutes_ago(&self) -> u32 {
-        let minutes = (Utc::now() - self.updated_at).num_minutes();
-        u32::try_from(minutes.max(0)).unwrap_or(u32::MAX)
     }
 }
 

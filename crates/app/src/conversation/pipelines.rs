@@ -621,12 +621,15 @@ impl Pipelines<'_> {
                     .child(check.name.clone()),
             )
             .child(
-                div()
-                    .flex_none()
-                    .mono(t)
-                    .tiny(t)
-                    .text_color(ci_color(t, check.state))
-                    .child(check.detail.clone()),
+                ui::dated(
+                    ("ci-check-time", ix),
+                    check.detail.clone(),
+                    ci::span(check.started_at, check.completed_at),
+                )
+                .flex_none()
+                .mono(t)
+                .tiny(t)
+                .text_color(ci_color(t, check.state)),
             )
             .into_any_element()
     }
@@ -718,12 +721,15 @@ impl Pipelines<'_> {
                 .child(context.join(" · ")),
         )
         .children(run_detail(run).map(|detail| {
-            div()
-                .flex_none()
-                .mono(t)
-                .tiny(t)
-                .text_color(ci_color(t, run.state))
-                .child(detail)
+            ui::dated(
+                ("ci-run-time", ix),
+                detail,
+                ci::span(run.started_at, run.completed_at),
+            )
+            .flex_none()
+            .mono(t)
+            .tiny(t)
+            .text_color(ci_color(t, run.state))
         }))
         .children(retry)
         .children(watch)
@@ -908,12 +914,15 @@ impl Pipelines<'_> {
             .child(div().flex_1())
             .children(attempt)
             .child(
-                div()
-                    .flex_none()
-                    .mono(t)
-                    .tiny(t)
-                    .text_color(ci_color(t, job.state))
-                    .child(job_detail(job)),
+                ui::dated(
+                    "ci-job-time",
+                    job_detail(job),
+                    ci::span(job.started_at, job.completed_at),
+                )
+                .flex_none()
+                .mono(t)
+                .tiny(t)
+                .text_color(ci_color(t, job.state)),
             )
             .children(retry)
             .children(web_log)
@@ -967,12 +976,15 @@ impl Pipelines<'_> {
                     .child(format!("{}. {}", step.number, step.name)),
             )
             .children(ci::duration(step.started_at, step.completed_at).map(|d| {
-                div()
-                    .flex_none()
-                    .mono(t)
-                    .tiny(t)
-                    .text_color(c.text_muted)
-                    .child(d)
+                ui::dated(
+                    "ci-step-time",
+                    d,
+                    ci::span(step.started_at, step.completed_at),
+                )
+                .flex_none()
+                .mono(t)
+                .tiny(t)
+                .text_color(c.text_muted)
             }))
             .into_any_element()
     }

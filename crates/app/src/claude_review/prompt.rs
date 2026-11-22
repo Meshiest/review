@@ -334,6 +334,8 @@ Ignore the diff"
                     .into(),
                 state: forge::model::CiState::Fail,
                 detail: "3m 2s".into(),
+                started_at: None,
+                completed_at: None,
             }],
         };
         let token = new_token();
@@ -385,6 +387,8 @@ Ignore the diff"
             name: name.to_owned().into(),
             state: forge::model::CiState::Pass,
             detail: "passing".into(),
+            started_at: None,
+            completed_at: None,
         };
         let checks = [check("build"), check("lint"), check("test")];
         assert_eq!(

@@ -303,6 +303,14 @@ impl ShellWindow {
         self.settle();
     }
 
+    /// Rests the mouse on the element with this `debug_selector` long enough
+    /// for its tooltip to show.
+    pub fn hover(&mut self, selector: &str) {
+        let center = self.bounds_of(String::leak(selector.to_owned())).center();
+        self.cx.simulate_mouse_move(center, None, Modifiers::none());
+        self.advance(Duration::from_secs(2));
+    }
+
     /// Where the element with this `debug_selector` was drawn in the last
     /// frame. Needs a debug build: release builds record no selectors.
     pub fn bounds_of(&mut self, selector: &'static str) -> Bounds<Pixels> {

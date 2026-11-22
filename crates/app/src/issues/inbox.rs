@@ -8,7 +8,6 @@
 
 use std::collections::HashSet;
 
-use chrono::Utc;
 use forge::model::{Issue, IssueState, ItemKind, ItemState};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight,
@@ -27,7 +26,6 @@ use crate::inbox::{
     ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, RepoGroup, ToggleFold, by_repo,
     forge_menu, group_toggle as group_switch, header_row, matches_filter, repo_group_row,
 };
-use crate::model::relative_time;
 use crate::session::OpenMode;
 use crate::side_column::item_style;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -410,12 +408,6 @@ fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// How long ago `issue` changed: "5m", "3d".
-fn age(issue: &Issue) -> String {
-    let minutes = (Utc::now() - issue.updated_at).num_minutes().max(0);
-    relative_time(u32::try_from(minutes).unwrap_or(u32::MAX))
-}
-
 /// One issue's row in `place` (a section's index, or the tree), `indent`
 /// further in under a repository; `on` when its tab has the focus.
 fn row(
@@ -499,11 +491,14 @@ fn row(
                         .tiny(t)
                         .text_color(c.text_muted)
                         .child(div().flex_none().mono(t).child(key.label()))
-                        .child(div().min_w_0().truncate().child(format!(
-                            "{} {}",
-                            issue.author.login,
-                            age(issue)
-                        )))
+                        .child(div().min_w_0().truncate().child(issue.author.login.clone()))
+                        .child(
+                            ui::time(
+                                SharedString::from(format!("issue-age-{}", key.label())),
+                                issue.updated_at,
+                            )
+                            .flex_none(),
+                        )
                         .child(div().flex_1())
                         .children(labels)
                         .when(more > 0, |el| el.child(format!("+{more}")))

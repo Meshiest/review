@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::Utc;
 use diff_view::Step;
 use forge::model::{
     CloseReason, Comment, ForgeKind, Issue, IssueState, ItemKind, ItemState, Thread, ThreadId,
@@ -37,7 +36,6 @@ use crate::conversation::find::{self, ConversationFind, FindHost};
 use crate::conversation::{WIDE, activity_header, byline, comment_card, title_text};
 use crate::find::{FindNext, FindPrev, OpenFind};
 use crate::lifecycle::Load;
-use crate::model::relative_time;
 use crate::panels::{close_button, header, tab_label};
 use crate::references::RefContext;
 use crate::session::Session;
@@ -345,8 +343,6 @@ impl IssuePanel {
             (IssueState::Closed, Some(CloseReason::Duplicate)) => "Closed as a duplicate",
             (IssueState::Closed, _) => "Closed",
         };
-        let minutes = (Utc::now() - issue.created_at).num_minutes().max(0);
-        let ago = relative_time(u32::try_from(minutes).unwrap_or(u32::MAX));
         h_flex()
             .debug_selector(|| "issue-meta".into())
             .gap(px(8.0))
@@ -370,7 +366,11 @@ impl IssuePanel {
                     .text_color(c.text_secondary)
                     .child(issue.author.login.clone()),
             )
-            .child(format!("opened {ago} ago"))
+            .child(ui::time::dated(
+                "issue-opened",
+                format!("opened {} ago", ui::time::ago(issue.created_at)),
+                [ui::time::full_date(issue.created_at)],
+            ))
             .child(format!(
                 "{threads} comment{}",
                 if threads == 1 { "" } else { "s" }

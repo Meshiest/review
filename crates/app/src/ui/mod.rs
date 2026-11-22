@@ -12,6 +12,7 @@ pub mod list;
 mod menu_button;
 pub mod select;
 pub mod spinner;
+pub mod time;
 
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ pub use label::label_chip;
 pub use link::web_link;
 pub use menu_button::{MenuTrigger, SplitButton};
 pub use select::{Select, SelectState};
+pub use time::{dated, time};
 
 use crate::model::{CiState, FileStatus, ReviewState};
 use crate::ui::spinner::SpinnerSlots;
