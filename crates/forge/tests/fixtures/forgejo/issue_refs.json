@@ -1,0 +1,354 @@
+{
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/version"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": {
+            "version": "17.0.1+gitea-1.22.0"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues",
+        "query": [
+          [
+            "limit",
+            "50"
+          ],
+          [
+            "page",
+            "1"
+          ],
+          [
+            "state",
+            "open"
+          ],
+          [
+            "type",
+            "issues"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8",
+          "x-total-count": "0"
+        },
+        "body": {
+          "json": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues/4"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": {
+            "assets": [],
+            "assignee": null,
+            "assignees": null,
+            "body": "Carries review threads: resolved, unresolved with a reply, multi-line, removed-line and outdated.",
+            "closed_at": null,
+            "comments": 2,
+            "created_at": "2026-11-17T04:46:56Z",
+            "due_date": null,
+            "html_url": "https://forgejo.example.com/cora/review-sandbox/pulls/4",
+            "id": 597,
+            "is_locked": false,
+            "labels": [],
+            "milestone": null,
+            "number": 4,
+            "original_author": "",
+            "original_author_id": 0,
+            "pin_order": 0,
+            "pull_request": {
+              "draft": false,
+              "html_url": "https://forgejo.example.com/cora/review-sandbox/pulls/4",
+              "merged": false,
+              "merged_at": null
+            },
+            "ref": "",
+            "repository": {
+              "full_name": "cora/review-sandbox",
+              "id": 169,
+              "name": "review-sandbox",
+              "owner": "cora"
+            },
+            "state": "open",
+            "title": "Threads: review comments on several lines",
+            "updated_at": "2026-11-17T04:46:58Z",
+            "url": "https://forgejo.example.com/api/v1/repos/cora/review-sandbox/pulls/4",
+            "user": {
+              "active": true,
+              "avatar_url": "https://forgejo.example.com/avatars/0000000000000000000000000000000000000000000000000000000000000000",
+              "created": "2026-09-29T18:35:42Z",
+              "description": "",
+              "email": "user@example.invalid",
+              "followers_count": 0,
+              "following_count": 0,
+              "full_name": "",
+              "html_url": "https://forgejo.example.com/cora",
+              "id": 1,
+              "is_admin": true,
+              "language": "en-US",
+              "last_login": "2026-11-17T14:58:33Z",
+              "location": "",
+              "login": "cora",
+              "login_name": "",
+              "prohibit_login": false,
+              "pronouns": "",
+              "restricted": false,
+              "source_id": 0,
+              "starred_repos_count": 0,
+              "username": "cora",
+              "visibility": "public",
+              "website": ""
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues/4/dependencies",
+        "query": [
+          [
+            "limit",
+            "50"
+          ],
+          [
+            "page",
+            "1"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues/4/blocks",
+        "query": [
+          [
+            "limit",
+            "50"
+          ],
+          [
+            "page",
+            "1"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": []
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues/4"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": {
+            "assets": [],
+            "assignee": null,
+            "assignees": null,
+            "body": "Carries review threads: resolved, unresolved with a reply, multi-line, removed-line and outdated.",
+            "closed_at": null,
+            "comments": 2,
+            "created_at": "2026-11-17T04:46:56Z",
+            "due_date": null,
+            "html_url": "https://forgejo.example.com/cora/review-sandbox/pulls/4",
+            "id": 597,
+            "is_locked": false,
+            "labels": [],
+            "milestone": null,
+            "number": 4,
+            "original_author": "",
+            "original_author_id": 0,
+            "pin_order": 0,
+            "pull_request": {
+              "draft": false,
+              "html_url": "https://forgejo.example.com/cora/review-sandbox/pulls/4",
+              "merged": false,
+              "merged_at": null
+            },
+            "ref": "",
+            "repository": {
+              "full_name": "cora/review-sandbox",
+              "id": 169,
+              "name": "review-sandbox",
+              "owner": "cora"
+            },
+            "state": "open",
+            "title": "Threads: review comments on several lines",
+            "updated_at": "2026-11-17T04:46:58Z",
+            "url": "https://forgejo.example.com/api/v1/repos/cora/review-sandbox/pulls/4",
+            "user": {
+              "active": true,
+              "avatar_url": "https://forgejo.example.com/avatars/0000000000000000000000000000000000000000000000000000000000000000",
+              "created": "2026-09-29T18:35:42Z",
+              "description": "",
+              "email": "user@example.invalid",
+              "followers_count": 0,
+              "following_count": 0,
+              "full_name": "",
+              "html_url": "https://forgejo.example.com/cora",
+              "id": 1,
+              "is_admin": true,
+              "language": "en-US",
+              "last_login": "2026-11-17T14:58:33Z",
+              "location": "",
+              "login": "cora",
+              "login_name": "",
+              "prohibit_login": false,
+              "pronouns": "",
+              "restricted": false,
+              "source_id": 0,
+              "starred_repos_count": 0,
+              "username": "cora",
+              "visibility": "public",
+              "website": ""
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues/9999"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": {
+            "errors": [
+              "issue does not exist [id: 0, repo_id: 169, index: 9999]"
+            ],
+            "message": "IsErrIssueNotExist",
+            "url": "https://forgejo.example.com/api/swagger"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "path": "/api/v1/repos/cora/review-sandbox/issues/4"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json;charset=utf-8"
+        },
+        "body": {
+          "json": {
+            "assets": [],
+            "assignee": null,
+            "assignees": null,
+            "body": "Carries review threads: resolved, unresolved with a reply, multi-line, removed-line and outdated.",
+            "closed_at": null,
+            "comments": 2,
+            "created_at": "2026-11-17T04:46:56Z",
+            "due_date": null,
+            "html_url": "https://forgejo.example.com/cora/review-sandbox/pulls/4",
+            "id": 597,
+            "is_locked": false,
+            "labels": [],
+            "milestone": null,
+            "number": 4,
+            "original_author": "",
+            "original_author_id": 0,
+            "pin_order": 0,
+            "pull_request": {
+              "draft": false,
+              "html_url": "https://forgejo.example.com/cora/review-sandbox/pulls/4",
+              "merged": false,
+              "merged_at": null
+            },
+            "ref": "",
+            "repository": {
+              "full_name": "cora/review-sandbox",
+              "id": 169,
+              "name": "review-sandbox",
+              "owner": "cora"
+            },
+            "state": "open",
+            "title": "Threads: review comments on several lines",
+            "updated_at": "2026-11-17T04:46:58Z",
+            "url": "https://forgejo.example.com/api/v1/repos/cora/review-sandbox/pulls/4",
+            "user": {
+              "active": true,
+              "avatar_url": "https://forgejo.example.com/avatars/0000000000000000000000000000000000000000000000000000000000000000",
+              "created": "2026-09-29T18:35:42Z",
+              "description": "",
+              "email": "user@example.invalid",
+              "followers_count": 0,
+              "following_count": 0,
+              "full_name": "",
+              "html_url": "https://forgejo.example.com/cora",
+              "id": 1,
+              "is_admin": true,
+              "language": "en-US",
+              "last_login": "2026-11-17T14:58:33Z",
+              "location": "",
+              "login": "cora",
+              "login_name": "",
+              "prohibit_login": false,
+              "pronouns": "",
+              "restricted": false,
+              "source_id": 0,
+              "starred_repos_count": 0,
+              "username": "cora",
+              "visibility": "public",
+              "website": ""
+            }
+          }
+        }
+      }
+    }
+  ]
+}

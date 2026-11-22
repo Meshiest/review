@@ -1,0 +1,282 @@
+{
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "IssueInbox",
+        "variables": {
+          "first": 100,
+          "query": "is:issue is:open repo:Lovelace/review-sandbox sort:updated-desc"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4820",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "search": {
+                "nodes": []
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "PullRequestClosingIssues",
+        "variables": {
+          "after": null,
+          "name": "review-sandbox",
+          "number": 4,
+          "owner": "Lovelace"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4819",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "repository": {
+                "pullRequest": {
+                  "closingIssuesReferences": {
+                    "nodes": [],
+                    "pageInfo": {
+                      "endCursor": null,
+                      "hasNextPage": false
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "IssueOrPullRequest",
+        "variables": {
+          "name": "review-sandbox",
+          "number": 4,
+          "owner": "Lovelace"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4818",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "repository": {
+                "issueOrPullRequest": {
+                  "__typename": "PullRequest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "IssueOrPullRequest",
+        "variables": {
+          "name": "review-sandbox",
+          "number": 9999,
+          "owner": "Lovelace"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4817",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "repository": {
+                "issueOrPullRequest": null
+              }
+            },
+            "errors": [
+              {
+                "locations": [
+                  {
+                    "column": 105,
+                    "line": 1
+                  }
+                ],
+                "message": "Could not resolve to an issue or pull request with the number of 9999.",
+                "path": [
+                  "repository",
+                  "issueOrPullRequest"
+                ],
+                "type": "NOT_FOUND"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "Issue",
+        "variables": {
+          "name": "review-sandbox",
+          "number": 4,
+          "owner": "Lovelace"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4816",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "repository": {
+                "issue": null
+              }
+            },
+            "errors": [
+              {
+                "locations": [
+                  {
+                    "column": 92,
+                    "line": 1
+                  }
+                ],
+                "message": "Could not resolve to an Issue with the number of 4.",
+                "path": [
+                  "repository",
+                  "issue"
+                ],
+                "type": "NOT_FOUND"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "IssueComments",
+        "variables": {
+          "after": null,
+          "name": "review-sandbox",
+          "number": 4,
+          "owner": "Lovelace"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4815",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "repository": {
+                "issue": null
+              }
+            },
+            "errors": [
+              {
+                "locations": [
+                  {
+                    "column": 114,
+                    "line": 1
+                  }
+                ],
+                "message": "Could not resolve to an Issue with the number of 4.",
+                "path": [
+                  "repository",
+                  "issue"
+                ],
+                "type": "NOT_FOUND"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/graphql",
+        "operation": "IssueLinks",
+        "variables": {
+          "name": "review-sandbox",
+          "number": 4,
+          "owner": "Lovelace"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-ratelimit-remaining": "4814",
+          "x-ratelimit-reset": "1795312354"
+        },
+        "body": {
+          "json": {
+            "data": {
+              "repository": {
+                "issue": null
+              }
+            },
+            "errors": [
+              {
+                "locations": [
+                  {
+                    "column": 97,
+                    "line": 1
+                  }
+                ],
+                "message": "Could not resolve to an Issue with the number of 4.",
+                "path": [
+                  "repository",
+                  "issue"
+                ],
+                "type": "NOT_FOUND"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

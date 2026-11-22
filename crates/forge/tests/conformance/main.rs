@@ -27,6 +27,7 @@ mod github;
 mod github_writes;
 mod gitlab;
 mod gitlab_writes;
+mod issues;
 mod lifecycle;
 mod people;
 mod review_state;
