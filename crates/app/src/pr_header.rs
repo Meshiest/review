@@ -30,10 +30,10 @@ use crate::panels::PanelKind;
 use crate::references;
 use crate::session::{OpenMode, OpenPr, Session};
 use crate::sink::Verdict;
-use crate::terminals::{Purpose, Terminals};
+use crate::terminals::{Purpose, Terminals, Where};
 use crate::threads::thread_menu::entry_item;
 use crate::ui::{self, Button, ButtonKind, TextExt as _};
-use crate::workspaces::{self, Pick, SaveState, Stored, Workspaces};
+use crate::workspaces::{self, Offer, Pick, SaveState, Workspaces};
 use crate::writing::{DraftTally, FROM_CLAUDE, SuggestionState, Writing};
 use gpui_kit::TestSupportExt as _;
 
@@ -386,16 +386,30 @@ impl PrActions {
         cx.notify();
     }
 
-    /// "Open on": the machine picker, then the pull request's worktree
-    /// there and the machine's command in it.
-    fn open_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Open on": the pull request's worktree in the repository's default
+    /// workspace with a shell, or (without one, or with `pick`) where the
+    /// picker of workspaces and machines says.
+    fn open_on(&mut self, pick: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(key), Some(terminals)) = (self.pr.clone(), Terminals::global(cx)) else {
             return;
         };
         self.menu = None;
         terminals.update(cx, |terminals, cx| {
-            terminals.open_picker(Purpose::OpenOn(key), window, cx);
+            if pick {
+                terminals.open_picker(Purpose::OpenOn(key), window, cx);
+            } else {
+                terminals.open_or_pick(key, window, cx);
+            }
         });
+    }
+
+    /// Whether a launch on the pull request's repository has a workspace
+    /// to use without asking.
+    fn has_default_workspace(&self, cx: &App) -> bool {
+        let (Some(key), Some(workspaces)) = (&self.pr, Workspaces::global(cx)) else {
+            return false;
+        };
+        workspaces.read(cx).for_repo(&key.repo, cx).is_some()
     }
 
     /// Opens the Submit review form with its summary box focused.
@@ -1268,21 +1282,7 @@ pub(crate) fn palette_items(session: &Entity<Session>, key: &PrKey, cx: &App) ->
     items.push(Item::new("pr:copy-link", "Copy the link", move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
     }));
-    let target = key.clone();
-    items.push(
-        Item::new("pr:open-on", "Open on a machine…", move |window, cx| {
-            if let Some(terminals) = Terminals::global(cx) {
-                terminals.update(cx, |terminals, cx| {
-                    terminals.open_picker(Purpose::OpenOn(target.clone()), window, cx);
-                });
-            }
-        })
-        .disabled(
-            Terminals::global(cx)
-                .is_none()
-                .then_some("Terminals are off"),
-        ),
-    );
+    items.extend(open_on_items(key, cx));
     items.extend(agent_items(key, cx));
     items
         .into_iter()
@@ -1442,17 +1442,16 @@ fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> Popu
         return menu;
     };
     let workspaces = workspaces.read(cx);
-    let matching = workspaces.matching(&key.repo);
-    let others = workspaces.others(&key.repo);
-    let used = workspaces.for_repo(&key.repo, cx).map(|stored| stored.id);
-    let title = match (matching.len(), used) {
+    let offers = workspaces.offers(&key.repo, cx);
+    let listed = offers.iter().filter(|offer| offer.listed).count();
+    let title = match (listed, offers.iter().any(|offer| offer.used)) {
         (0, _) => "No workspace lists this repository",
-        (_, None) => "Choose the workspace for this repository",
+        (_, false) => "Choose the workspace for this repository",
         _ => "Workspace",
     };
     let mut menu = menu.label(title);
-    let item = |ix: usize, stored: &Stored| {
-        let (id, text) = (stored.id, workspaces::describe(&stored.entry));
+    let item = |ix: usize, offer: &Offer| {
+        let (id, text) = (offer.id, workspaces::describe(&offer.entry));
         let key = key.clone();
         PopupMenuItem::element(move |_, _| {
             let text = text.clone();
@@ -1463,7 +1462,7 @@ fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> Popu
                 .truncate()
                 .child(text)
         })
-        .checked(used == Some(id))
+        .checked(offer.used)
         .on_click(move |_, _, cx| {
             if asking {
                 crate::claude_review::choose_and_launch(&key, id, cx);
@@ -1472,17 +1471,14 @@ fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> Popu
             }
         })
     };
-    for (ix, stored) in matching.iter().enumerate() {
-        menu = menu.item(item(ix, stored));
+    for (ix, offer) in offers.iter().enumerate() {
+        if ix == listed {
+            // Picking one of these lists the repository in it.
+            menu = menu.label("Other workspaces");
+        }
+        menu = menu.item(item(ix, offer));
     }
-    if !others.is_empty() {
-        // Picking one of these lists the repository in it.
-        menu = menu.label("Other workspaces");
-    }
-    for (ix, stored) in others.iter().enumerate() {
-        menu = menu.item(item(matching.len() + ix, stored));
-    }
-    if matching.is_empty() {
+    if listed == 0 {
         let key = key.clone();
         menu = menu.item(
             PopupMenuItem::element(|_, _| {
@@ -1499,6 +1495,62 @@ fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> Popu
         menu = menu.label(error.clone());
     }
     menu
+}
+
+/// "Open on" in the palette: the picker of workspaces and machines, then
+/// the repository's default workspace, or when the user has to choose, one
+/// item per workspace offered, which also makes it the repository's
+/// default.
+fn open_on_items(key: &PrKey, cx: &App) -> Vec<Item> {
+    let target = key.clone();
+    let workspaces = Workspaces::global(cx);
+    let title = if workspaces
+        .as_ref()
+        .is_some_and(|w| !w.read(cx).saved().is_empty())
+    {
+        "Open on a workspace or machine…"
+    } else {
+        "Open on a machine…"
+    };
+    let picker = Item::new("pr:open-on", title, move |window, cx| {
+        if let Some(terminals) = Terminals::global(cx) {
+            terminals.update(cx, |terminals, cx| {
+                terminals.open_picker(Purpose::OpenOn(target.clone()), window, cx);
+            });
+        }
+    });
+    if Terminals::global(cx).is_none() {
+        return vec![picker.disabled(Some("Terminals are off"))];
+    }
+    let Some(workspaces) = workspaces else {
+        return vec![picker];
+    };
+    let workspaces = workspaces.read(cx);
+    let offered = match workspaces.pick(&key.repo, cx) {
+        Pick::Missing => Vec::new(),
+        Pick::One(ix) => vec![ix],
+        Pick::Choose(offered) => offered,
+    };
+    let mut items = vec![picker];
+    for stored in offered
+        .into_iter()
+        .filter_map(|ix| workspaces.saved().get(ix))
+    {
+        let (id, place) = (stored.id, workspaces::describe(&stored.entry));
+        let target = key.clone();
+        items.push(Item::new(
+            format!("pr:open-on:{place}"),
+            format!("Open in {place}"),
+            move |_, cx| {
+                if let Some(terminals) = Terminals::global(cx) {
+                    terminals.update(cx, |terminals, cx| {
+                        terminals.choose_and_open(target.clone(), id, Where::default(), cx);
+                    });
+                }
+            },
+        ));
+    }
+    items
 }
 
 /// "Review with agent" in the palette: one item, or when the user has to
@@ -1700,8 +1752,18 @@ impl Render for PrActions {
             .as_ref()
             .filter(|_| !self.hide_confirm)
             .map(|action| self.confirmation(&facts, action, cx));
-        let open_on = Button::toolbar("open-on-machine", "Open on…")
-            .on_click(cx.listener(|this, _, window, cx| this.open_on(window, cx)));
+        // With a workspace for the repository, the main part opens there and
+        // the chevron opens the picker.
+        let open_on = if self.has_default_workspace(cx) {
+            ui::SplitButton::new("open-on-machine", "Open on…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_on(false, window, cx)))
+                .on_chevron(cx.listener(|this, _, window, cx| this.open_on(true, window, cx)))
+                .into_any_element()
+        } else {
+            Button::toolbar("open-on-machine", "Open on…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_on(true, window, cx)))
+                .into_any_element()
+        };
         let pending = self.writing.as_ref().map_or(0, |writing| {
             crate::claude_review::pending_count(writing.read(cx))
         });

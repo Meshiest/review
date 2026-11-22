@@ -836,14 +836,11 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
         return;
     };
     Session::global(cx).update(cx, |session, cx| session.keep(key, cx));
-    let machine = terminals
-        .read(cx)
-        .machines(cx)
-        .into_iter()
-        .find(|machine| workspaces::machine_key(machine) == workspace.machine);
-    let machine_name = machine
-        .as_ref()
-        .map_or_else(|| workspace.machine.clone(), |machine| machine.name.clone());
+    let machine = terminals.read(cx).workspace_machine(&workspace, cx);
+    let machine_name = machine.as_ref().map_or_else(
+        |_| workspace.machine.clone(),
+        |machine| machine.name.clone(),
+    );
     let title = format!("Review {} \u{b7} {machine_name}", pr_label(key, cx));
     // Retry and Continue start the same workspace again.
     let retry: Retry = {
@@ -861,15 +858,14 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
         };
         terminals.open_launch_tab(key, tab, Where::Split, cx);
     });
-    let Some(machine) = machine else {
-        let error = format!(
-            "the workspace's machine {} is neither this PC nor a host of the SSH config",
-            workspace.machine
-        );
-        terminals.update(cx, |terminals, cx| {
-            terminals.fail(key.clone(), &workspace.machine, error, cx);
-        });
-        return;
+    let machine = match machine {
+        Ok(machine) => machine,
+        Err(error) => {
+            terminals.update(cx, |terminals, cx| {
+                terminals.fail(key.clone(), &workspace.machine, error, cx);
+            });
+            return;
+        }
     };
     let launch = review_inputs(key, cx).and_then(|(context, url)| {
         let mcp = if agent::has_safe_mode(workspace.command()) {
@@ -907,14 +903,9 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
 /// Makes workspace `id` the one `key`'s repository uses (listing the
 /// repository in it when it did not), and starts the agent there.
 pub fn choose_and_launch(key: &PrKey, id: WorkspaceId, cx: &mut App) {
-    let Some(workspaces) = Workspaces::global(cx) else {
-        return;
-    };
-    let Some(workspace) = workspaces.read(cx).saved_entry(id).cloned() else {
-        return;
-    };
-    workspaces.update(cx, |workspaces, cx| workspaces.prefer(&key.repo, id, cx));
-    launch(key, workspace, cx);
+    if let Some(workspace) = workspaces::choose(&key.repo, id, cx) {
+        launch(key, workspace, cx);
+    }
 }
 
 /// The settings page on its Workspaces section; with `key`, a new row for

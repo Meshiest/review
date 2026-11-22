@@ -1,10 +1,12 @@
 //! The Workspaces section's Name and Repositories fields: a workspace is
 //! named freely and lists the repositories it is used for as chips, one
-//! typed in and Enter adding a chip and × forgetting one. "Open terminal"
-//! tries a row's machine and directory, and says why when it cannot.
+//! typed in and Enter adding a chip and × forgetting one at once, before
+//! the row's other edits are saved. "Open terminal" tries a row's machine
+//! and directory, and says why when it cannot.
 //!
 //! Every config is a scratch file; no `ssh` runs.
 
+use app::appearance::{self, Appearance};
 use app::config::{Config, WorkspaceEntry};
 use app::settings_panel::{RowState, SettingsPanel};
 use app::terminal_panel::TerminalPanel;
@@ -127,20 +129,73 @@ fn a_workspace_named_without_a_slash_saves_with_its_repositories(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn the_cross_on_a_chip_forgets_the_repository(cx: &mut TestAppContext) {
+fn the_cross_on_a_chip_forgets_the_repository_at_once(cx: &mut TestAppContext) {
     let scratch = Scratch::new("workspace-chips");
     let mut shell = open_shell(cx, Options::default());
     let panel = settings_with(&mut shell, &scratch, vec![fandom("C:/src/live-mcp")]);
+    shell.update(|_, cx| {
+        appearance::update(cx, |settings| {
+            let defaults = &mut settings.workspaces.defaults;
+            defaults.insert("github.com/octo/live-mcp".into(), "fandom".into());
+            defaults.insert("gitlab.com/g/flabs".into(), "fandom".into());
+        });
+    });
     assert_eq!(states(&mut shell, &panel), [RowState::Saved]);
     assert!(shell.drawn("workspace-0-repo-1"));
 
+    // Another edit first, which waits for Save.
+    shell.scroll_into_view("workspace-name-0");
+    shell.click("workspace-name-0");
+    shell.keys("end");
+    shell.type_text(" two");
+    let file = scratch.join("config.toml");
+    assert!(!file.exists(), "not saved yet");
+
+    // The cross writes only its own change, without Save.
     shell.scroll_into_view("workspace-0-repo-0-forget");
     shell.click("workspace-0-repo-0-forget");
-    assert_eq!(states(&mut shell, &panel), [RowState::Unsaved]);
+    let workspaces = shell.update(|_, cx| Workspaces::global(cx).expect("installed"));
+    shell.settle_until("the write", |cx| {
+        *workspaces.read(cx).state() == SaveState::Saved
+    });
     assert!(!shell.drawn("workspace-0-repo-1"), "one chip left");
+    let text = std::fs::read_to_string(&file).expect("written");
+    let config = Config::parse(&text).expect("valid config");
+    assert_eq!(config.workspaces[0].repos, ["gitlab.com/g/flabs"]);
+    assert_eq!(
+        config.workspaces[0].name, "fandom",
+        "the name waits for Save"
+    );
+    let defaults = shell.update(|_, cx| {
+        cx.global::<Appearance>()
+            .settings
+            .workspaces
+            .defaults
+            .clone()
+    });
+    assert_eq!(
+        defaults.keys().collect::<Vec<_>>(),
+        ["gitlab.com/g/flabs"],
+        "its default went with it"
+    );
+    assert_eq!(states(&mut shell, &panel), [RowState::Unsaved]);
+
     let config = save(&mut shell, &scratch, 0);
     assert_eq!(config.workspaces[0].repos, ["gitlab.com/g/flabs"]);
-    assert_eq!(config.workspaces[0].name, "fandom");
+    assert_eq!(config.workspaces[0].name, "fandom two");
+
+    // A new row's chip only goes away: nothing on disk lists it.
+    shell.click_element("workspace-add");
+    shell.scroll_into_view("workspace-repo-input-1");
+    shell.click("workspace-repo-input-1");
+    shell.type_text("octo/new");
+    shell.keys("enter");
+    assert!(shell.drawn("workspace-1-repo-0"));
+    shell.scroll_into_view("workspace-1-repo-0-forget");
+    shell.click("workspace-1-repo-0-forget");
+    assert!(!shell.drawn("workspace-1-repo-0"));
+    let text = std::fs::read_to_string(&file).expect("written");
+    assert_eq!(Config::parse(&text).expect("valid").workspaces.len(), 1);
 }
 
 /// The terminal panels in the main area, in order.

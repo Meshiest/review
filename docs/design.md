@@ -659,7 +659,14 @@ web routes and in status `target_url`s is `index_in_repo`, not the run id)
   in config adds, per host, where repos live there (`repos_root`, `clones`),
   the command to start (default `claude`) and the shell.
 - "Open on *machine*" from a pull request: connect, make sure the worktree
-  exists there, start the command in it. Sessions end with the app.
+  exists there, start the command in it. Sessions end with the app. Its
+  picker lists the workspaces first, as "Review with agent"'s menu does
+  (those that list the repository, then the others; picking one makes it
+  the repository's default), then the machines; with a default, the
+  button's main part opens there and its chevron opens the picker. A
+  workspace's worktree goes off its directory as a review's does, and a
+  plain shell opens in it; a machine's goes in the repository the app owns,
+  with the machine's command.
 - **Launch policy** (`agent.rs`, shared by "Open on machine" and "Review with
   Claude"). A pull request's content is untrusted: anyone can open one.
   - *Where*: the worktree is in a repository the app owns, here beside the

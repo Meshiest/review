@@ -18,16 +18,17 @@
 //!   its merge base, the user sees the files first, and only an explicit
 //!   confirmation naming them starts the agent with them loaded.
 //!
-//! "Review with agent" follows the same policy with one difference: the
-//! worktree goes where the user's workspace for the repository says
-//! ([`prepare_review_job`]), which may be the user's own clone. What keeps
-//! the checkout's config out is then the launch alone: Claude starts with
-//! [`SAFE_CLAUDE_FLAGS`] in the worktree, or in the user's own working
-//! directory with the worktree as an `--add-dir` folder (whose `CLAUDE.md`
-//! is not read, and which is used only when the pull request changes no
-//! agent config, since Claude loads such a folder's skills), never with a
-//! worktree inside that working directory. A checkout with symbolic links
-//! that lead out of it is refused, since Claude reads the worktree freely.
+//! "Review with agent", and "Open on machine" in a workspace, follow the
+//! same policy with one difference: the worktree goes where the user's
+//! workspace for the repository says ([`prepare_workspace_job`]), which may
+//! be the user's own clone. What keeps the checkout's config out is then
+//! the launch alone: Claude starts with [`SAFE_CLAUDE_FLAGS`] in the
+//! worktree, or for a review in the user's own working directory with the
+//! worktree as an `--add-dir` folder (whose `CLAUDE.md` is not read, and
+//! which is used only when the pull request changes no agent config, since
+//! Claude loads such a folder's skills), never with a worktree inside that
+//! working directory. A review refuses a checkout with symbolic links that
+//! lead out of it, since Claude reads the worktree freely.
 
 use std::path::Path;
 
@@ -437,25 +438,27 @@ pub fn prepare_job(
     }))
 }
 
-/// The work behind "Review with agent": makes `key`'s worktree off the
-/// workspace's repository directory on `machine` (or, when that has no
-/// clone yet, ends with [`Outcome::Clone`]: a terminal the user sees runs
-/// `git clone` there), compares its agent config with the merge base,
-/// lists links that leave it, writes `context` to its `.review/context.md`
-/// (kept out of git) and `mcp`'s config, which holds the launch's token, to
-/// a file only the user can read outside the worktree. A fixtures run makes
-/// an empty folder under `fixture_root` instead. Reads the session; the job
-/// blocks on git, the disk and the network.
+/// The work behind "Review with agent", and "Open on machine" in a
+/// workspace: makes `key`'s worktree off the workspace's repository
+/// directory on `machine` (or, when that has no clone yet, ends with
+/// [`Outcome::Clone`]: a terminal the user sees runs `git clone` there),
+/// compares its agent config with the merge base, lists links that leave
+/// it, and for a review (`context` given) writes `context` to its
+/// `.review/context.md` (kept out of git) and `mcp`'s config, which holds
+/// the launch's token, to a file only the user can read outside the
+/// worktree. A fixtures run makes an empty folder under `fixture_root`
+/// instead. Reads the session; the job blocks on git, the disk and the
+/// network.
 ///
 /// # Errors
 /// For an invented machine, a pull request that is not open, or a live run
 /// not connected to the forges yet.
-pub fn prepare_review_job(
+pub fn prepare_workspace_job(
     session: &Session,
     key: &PrKey,
     machine: &Machine,
     workspace: &WorkspaceEntry,
-    context: String,
+    context: Option<String>,
     mcp: Option<McpLaunch>,
     fixture_root: &Path,
 ) -> Result<PrepareJob, String> {
@@ -485,8 +488,10 @@ pub fn prepare_review_job(
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let path = std::path::absolute(&dir).unwrap_or(dir);
             refuse_nested(&path.to_string_lossy(), workdir.as_deref(), true)?;
-            progress(Step::Context);
-            worktrees::write_review_files_local(&path, &context, false)?;
+            if let Some(context) = &context {
+                progress(Step::Context);
+                worktrees::write_review_files_local(&path, context, false)?;
+            }
             let mcp_file = mcp
                 .as_ref()
                 .map(|mcp| crate::claude_review::write_config(&machine, mcp))
@@ -571,11 +576,13 @@ pub fn prepare_review_job(
             }
             .into());
         }
-        progress(Step::Context);
-        if local {
-            worktrees::write_review_files_local(Path::new(&info.path), &context, true)?;
-        } else {
-            worktrees::write_review_files_remote(&machine, &info.path, &context)?;
+        if let Some(context) = &context {
+            progress(Step::Context);
+            if local {
+                worktrees::write_review_files_local(Path::new(&info.path), context, true)?;
+            } else {
+                worktrees::write_review_files_remote(&machine, &info.path, context)?;
+            }
         }
         let mcp_file = mcp
             .as_ref()
