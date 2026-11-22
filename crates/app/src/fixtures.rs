@@ -86,6 +86,8 @@ fn checks_for(state: CiState) -> Vec<Check> {
         name: s(name),
         state,
         detail: s(detail),
+        started_at: None,
+        completed_at: None,
     };
     use CiState::{Canceled, Fail, Pass, Queued, Running, Skipped};
     match state {

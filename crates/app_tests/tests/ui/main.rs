@@ -13,6 +13,7 @@ mod ci_settle;
 mod commits;
 mod composer;
 mod conversation;
+mod dates;
 mod diff_expand;
 mod diff_files;
 mod diff_keys;

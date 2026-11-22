@@ -45,7 +45,6 @@ use crate::appearance::{self, Appearance};
 use crate::config::SectionKind;
 use crate::model::{
     Inbox, PullRequest, RemovableSection, RepoRef, ReviewStatus, RowReview, SectionState,
-    relative_time,
 };
 use crate::references;
 use crate::settings::InboxSettings;
@@ -1430,11 +1429,13 @@ impl Sidebar {
                     )
                     .child(div().flex_none().text_color(c.text_faint).child("\u{b7}"))
                     .child(
-                        div()
-                            .debug_selector(move || format!("inbox-age-{number}"))
-                            .flex_none()
-                            .tiny(t)
-                            .child(relative_time(pr.minutes_ago())),
+                        ui::time(
+                            SharedString::from(format!("inbox-age-{section}-{ix}")),
+                            pr.updated_at,
+                        )
+                        .debug_selector(move || format!("inbox-age-{number}"))
+                        .flex_none()
+                        .tiny(t),
                     ),
             )
             .children(

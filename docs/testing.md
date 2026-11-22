@@ -42,7 +42,8 @@ The harness (`tests/ui/harness.rs`):
   theme, a store file (drafts stay in memory without one), the synthetic diff
   size and a pull request to open. Toasts are dropped, never shown.
 - `ShellWindow`: `keys("] f")`, `type_text`, `click_at`, `click(selector)` for
-  an element with a `debug_selector`, `click_element(id)` for the
+  an element with a `debug_selector`, `hover(selector)` to rest the mouse on
+  one until its tooltip shows, `click_element(id)` for the
   gpui-component buttons, checkboxes and tabs that register themselves
   (`element(id)` reads their checked state and bounds), `settle()` to run
   every task, `advance(duration)` to fire debounces, `settle_until(what, f)`

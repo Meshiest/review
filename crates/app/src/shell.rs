@@ -1447,8 +1447,6 @@ impl Shell {
                     NoticeKind::Review | NoticeKind::Comment => c.info,
                     NoticeKind::MergedClosed | NoticeKind::Reopened => c.text_muted,
                 };
-                let minutes = (chrono::Utc::now() - entry.at).num_minutes().max(0);
-                let ago = crate::model::relative_time(u32::try_from(minutes).unwrap_or(u32::MAX));
                 let subscriptions = subscriptions.clone();
                 let (key, place) = (entry.key.clone(), entry.place.clone());
                 h_flex()
@@ -1482,11 +1480,10 @@ impl Shell {
                             .child(entry.text),
                     )
                     .child(
-                        div()
+                        ui::time(("activity-time", ix), entry.at)
                             .flex_none()
                             .tiny(&t)
-                            .text_color(c.text_muted)
-                            .child(ago),
+                            .text_color(c.text_muted),
                     )
                     .into_any_element()
             })

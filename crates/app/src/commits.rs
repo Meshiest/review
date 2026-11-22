@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use forge::model::{RepoRef, Timestamp};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -15,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use repo::{FileListOptions, ObjectId};
 
-use crate::model::{PrKey, relative_time};
+use crate::model::PrKey;
 use crate::opener::{self, Built};
 use crate::services::ObjectStores;
 use crate::session::{OpenDiff, Session};
@@ -80,12 +79,6 @@ impl PrCommit {
     /// The id as git abbreviates it.
     pub fn short(&self) -> &str {
         self.sha.get(..7).unwrap_or(&self.sha)
-    }
-
-    /// How long ago it was authored: "5m", "3d".
-    pub fn age(&self) -> String {
-        let minutes = (Utc::now() - self.authored).num_minutes().max(0);
-        relative_time(u32::try_from(minutes).unwrap_or(u32::MAX))
     }
 }
 
@@ -237,12 +230,11 @@ pub fn list(
                 .child(commit.author.clone()),
         )
         .child(
-            div()
+            ui::time(("commit-age", ix), commit.authored)
                 .flex_none()
                 .w(px(32.0))
                 .text_right()
-                .text_color(c.text_muted)
-                .child(commit.age()),
+                .text_color(c.text_muted),
         )
     });
     v_flex()

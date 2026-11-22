@@ -46,7 +46,7 @@ use crate::suggestions::{self, BodyPart};
 use crate::thread_code::{self, Excerpt, Job, Original, StoreOriginal};
 use crate::threads::comment_menu::{CommentMenu, comment_url};
 use crate::threads::thread_menu::{self, Origin, ThreadMenu, ThreadNav};
-use crate::threads::{self, Bodies, ago, open_host, verdict_style};
+use crate::threads::{self, Bodies, open_host, verdict_style};
 use crate::ui::spinner::SpinnerSlots;
 use crate::ui::{self, CI_HEADER, TextExt as _, ci_color, ci_icon, ci_label};
 use crate::writing::{Writing, anchor_label};
@@ -439,7 +439,8 @@ impl ConversationPanel {
         .into_any_element()
     }
 
-    /// An author's avatar, name and how long ago they wrote.
+    /// An author's avatar, name and how long ago they wrote, the date in full
+    /// on hover.
     fn byline(comment: &Comment, t: &Theme, cx: &App) -> gpui::Div {
         let c = &t.colors;
         h_flex()
@@ -457,7 +458,11 @@ impl ConversationPanel {
                     .text_color(c.text)
                     .child(comment.author.login.clone()),
             )
-            .child(div().small(t).text_color(c.text_muted).child(ago(comment)))
+            .child(
+                comment_time(comment, ui::time::ago(comment.created_at))
+                    .small(t)
+                    .text_color(c.text_muted),
+            )
     }
 
     fn comment(&mut self, comment: &Comment, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -513,10 +518,12 @@ impl ConversationPanel {
                             .child(comment.author.login.clone()),
                     )
                     .child(
-                        div()
-                            .small(t)
-                            .text_color(c.text_muted)
-                            .child(format!("{words} {}", ago(comment))),
+                        comment_time(
+                            comment,
+                            format!("{words} {}", ui::time::ago(comment.created_at)),
+                        )
+                        .small(t)
+                        .text_color(c.text_muted),
                     ),
             )
             .children(body.map(|body| {
@@ -1176,6 +1183,19 @@ impl Render for ConversationPanel {
             .child(title_block)
             .child(content)
     }
+}
+
+/// A byline's `label` for when the comment was written, its date in full on
+/// hover.
+fn comment_time(comment: &Comment, label: String) -> gpui::Stateful<gpui::Div> {
+    let id = format!("comment-time-{}", comment.id);
+    let selector = id.clone();
+    ui::dated(
+        SharedString::from(id),
+        label,
+        [ui::time::full_date(comment.created_at)],
+    )
+    .debug_selector(move || selector)
 }
 
 /// A suggestion block as the change it proposes: the thread's lines it

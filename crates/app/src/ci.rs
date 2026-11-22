@@ -13,6 +13,7 @@ use gpui::SharedString;
 use log_view::{LineKind, LogBuffer};
 
 use crate::model::{Check, duration_label};
+use crate::ui;
 
 /// Where reading the runs stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -99,6 +100,18 @@ pub fn duration(started: Option<Timestamp>, completed: Option<Timestamp>) -> Opt
     Some(duration_label((end - start).num_seconds()))
 }
 
+/// When it started and finished, in full, for the tooltip on its
+/// [`duration`]; nothing before it starts.
+#[must_use]
+pub fn span(started: Option<Timestamp>, completed: Option<Timestamp>) -> Vec<String> {
+    let Some(start) = started else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("Started {}", ui::time::full_date(start))];
+    lines.extend(completed.map(|end| format!("Finished {}", ui::time::full_date(end))));
+    lines
+}
+
 /// Jobs grouped by consecutive stage (GitLab); one unnamed group elsewhere.
 #[must_use]
 pub fn stages(run: &CiRun) -> Vec<(Option<&str>, Vec<&CiJob>)> {
@@ -127,6 +140,8 @@ pub fn checks_of(runs: &[CiRun]) -> Vec<Check> {
             detail: duration(job.started_at, job.completed_at)
                 .unwrap_or_else(|| crate::ui::ci_label(job.state).to_owned())
                 .into(),
+            started_at: job.started_at,
+            completed_at: job.completed_at,
         })
         .collect()
 }
