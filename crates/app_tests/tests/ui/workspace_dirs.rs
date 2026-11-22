@@ -35,8 +35,8 @@ fn settings_with(shell: &mut ShellWindow, entries: Vec<WorkspaceEntry>) -> Entit
 
 fn entry(machine: &str, path: &str) -> WorkspaceEntry {
     WorkspaceEntry {
-        host: Some("github.com".into()),
-        repo: "octo/widgets".into(),
+        name: format!("widgets on {machine}"),
+        repos: vec!["github.com/octo/widgets".into()],
         machine: machine.into(),
         path: path.into(),
         ..WorkspaceEntry::default()
@@ -236,7 +236,7 @@ fn the_wizard_says_a_terminal_runs_the_clone(cx: &mut TestAppContext) {
         workspaces.update(cx, |workspaces, cx| {
             workspaces.loaded(
                 vec![WorkspaceEntry {
-                    host: None,
+                    repos: vec!["octo/widgets".into()],
                     ..entry("buildbox", "~/w")
                 }],
                 cx,

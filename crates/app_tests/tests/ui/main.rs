@@ -46,3 +46,4 @@ mod viewed;
 mod widths;
 mod workspace_dirs;
 mod workspace_machine;
+mod workspace_names;

@@ -105,13 +105,28 @@ template is `render` in [crates/app/src/config.rs](crates/app/src/config.rs).
 - `[[machines]]`: extras for this PC (`host = "local"`) or an SSH host: where
   clones live (`repos_root`, `clones`), the `command` "Open on machine" runs,
   and the `shell`.
-- `[[workspaces]]`: where "Review with agent" runs for a repository: the
+- `[[workspaces]]`: where "Review with agent" runs: a `name`, the `repos` it
+  is used for (`owner/name` on any forge, `host/owner/name` on one), the
   machine, the repository's directory there, an optional working directory,
   the command, the first prompt, and `allow_commands` (off by default). The
-  settings page edits these.
+  settings page edits these. Picking a workspace in the button's menu for a
+  repository it does not list adds that repository to it. An older
+  `repo = "owner/name"` (with `host`) still loads, named after the
+  repository; the next save writes `name` and `repos` in its place.
 
-`settings.toml` beside it holds the theme, fonts, notification switches and
-inbox options, and is written by the settings panel (`Ctrl+,`). Theme files
+  ```toml
+  [[workspaces]]
+  name = "fandom"
+  repos = ["github.com/octo/live-mcp"]
+  machine = "fandom"
+  path = "~/dev/fandom/live-mcp"
+  workdir = "~/dev/flabs"
+  ```
+
+`settings.toml` beside it holds the theme, fonts, notification switches,
+inbox options and, under `[workspaces.defaults]`, the workspace last picked
+for each repository, which "Review with agent" starts in; it is written by
+the app and the settings panel (`Ctrl+,`). Theme files
 go in `themes/` beside it. The cache and app-owned repositories live in
 `review/` under the platform's local data directory unless `data_dir` says
 otherwise.

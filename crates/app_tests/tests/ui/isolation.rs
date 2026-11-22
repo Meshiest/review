@@ -96,7 +96,8 @@ fn a_fixtures_run_leaves_the_user_files_alone(cx: &mut TestAppContext) {
 
 fn workspace() -> WorkspaceEntry {
     WorkspaceEntry {
-        repo: "octo/widgets".into(),
+        name: "widgets".into(),
+        repos: vec!["octo/widgets".into()],
         machine: "local".into(),
         path: "C:/src/widgets".into(),
         ..WorkspaceEntry::default()

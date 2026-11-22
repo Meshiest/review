@@ -33,7 +33,7 @@ use crate::sink::Verdict;
 use crate::terminals::{Purpose, Terminals};
 use crate::threads::thread_menu::entry_item;
 use crate::ui::{self, Button, ButtonKind, TextExt as _};
-use crate::workspaces::{self, Pick, SaveState, Workspaces};
+use crate::workspaces::{self, Pick, SaveState, Stored, Workspaces};
 use crate::writing::{DraftTally, FROM_CLAUDE, SuggestionState, Writing};
 use gpui_kit::TestSupportExt as _;
 
@@ -420,8 +420,9 @@ impl PrActions {
     /// "Review with agent" as a split button: the main part starts or
     /// focuses the agent in the repository's workspace, the chevron opens
     /// the menu of its workspaces and Claude's pending comments, whose count
-    /// is on the button. With several workspaces and none preferred, the
-    /// whole button opens the menu, which asks which one to start.
+    /// is on the button. With several workspaces and none the repository's
+    /// default, or none that lists it, the whole button opens the menu,
+    /// which asks which one to start.
     fn agent_split(&self, pending: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(key) = self.pr.clone() else {
             return div().into_any_element();
@@ -441,7 +442,7 @@ impl PrActions {
             })
         };
         let asks = Workspaces::global(cx)
-            .is_some_and(|w| matches!(w.read(cx).pick(&key.repo), Pick::Choose(_)));
+            .is_some_and(|w| matches!(w.read(cx).pick(&key.repo, cx), Pick::Choose(_)));
         let writing = self.writing.clone();
         let actions = cx.entity().downgrade();
         let menu = move |asking: bool| {
@@ -1298,10 +1299,11 @@ fn suggestion_blocked_text(verdict: Verdict, why: &str) -> String {
 }
 
 /// The "Review with agent" menu: the workspaces of the pull request's
-/// repository (the one a launch uses checked; picking one makes it the
-/// repository's preferred workspace, and with `asking` starts the agent
-/// there), Claude's drafts not yet in the review and its suggested review,
-/// which opens `actions`' Submit review form, and the workspace settings.
+/// repository, then every other one (the one a launch uses checked; picking
+/// one makes it the repository's default, listing the repository in it, and
+/// with `asking` starts the agent there), Claude's drafts not yet in the
+/// review and its suggested review, which opens `actions`' Submit review
+/// form, and the workspace settings.
 fn agent_popup(
     menu: PopupMenu,
     key: &PrKey,
@@ -1433,24 +1435,26 @@ fn suggestion_item(
 /// The widest a line of text in the agent menu gets.
 const MENU_TEXT_WIDTH: f32 = 400.0;
 
-/// The menu's workspaces for `key`'s repository, or a way to add one.
+/// The menu's workspaces for `key`'s repository, then the others (each
+/// `agent-workspace-N`, counted across both), or a way to add one.
 fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> PopupMenu {
     let Some(workspaces) = Workspaces::global(cx) else {
         return menu;
     };
     let workspaces = workspaces.read(cx);
     let matching = workspaces.matching(&key.repo);
-    let used = workspaces.for_repo(&key.repo).map(|stored| stored.id);
+    let others = workspaces.others(&key.repo);
+    let used = workspaces.for_repo(&key.repo, cx).map(|stored| stored.id);
     let title = match (matching.len(), used) {
-        (0, _) => "No workspace for this repository",
+        (0, _) => "No workspace lists this repository",
         (_, None) => "Choose the workspace for this repository",
         _ => "Workspace",
     };
     let mut menu = menu.label(title);
-    for (ix, stored) in matching.iter().enumerate() {
+    let item = |ix: usize, stored: &Stored| {
         let (id, text) = (stored.id, workspaces::describe(&stored.entry));
         let key = key.clone();
-        let item = PopupMenuItem::element(move |_, _| {
+        PopupMenuItem::element(move |_, _| {
             let text = text.clone();
             // A long directory is cut short rather than widening the menu.
             div()
@@ -1466,8 +1470,17 @@ fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> Popu
             } else if let Some(workspaces) = Workspaces::global(cx) {
                 workspaces.update(cx, |workspaces, cx| workspaces.prefer(&key.repo, id, cx));
             }
-        });
-        menu = menu.item(item);
+        })
+    };
+    for (ix, stored) in matching.iter().enumerate() {
+        menu = menu.item(item(ix, stored));
+    }
+    if !others.is_empty() {
+        // Picking one of these lists the repository in it.
+        menu = menu.label("Other workspaces");
+    }
+    for (ix, stored) in others.iter().enumerate() {
+        menu = menu.item(item(matching.len() + ix, stored));
     }
     if matching.is_empty() {
         let key = key.clone();
@@ -1488,18 +1501,18 @@ fn workspace_items(menu: PopupMenu, key: &PrKey, asking: bool, cx: &App) -> Popu
     menu
 }
 
-/// "Review with agent" in the palette: one item, or with several
-/// workspaces and none preferred, one per workspace, which also makes it
-/// the repository's preferred one.
+/// "Review with agent" in the palette: one item, or when the user has to
+/// choose, one per workspace offered, which also makes it the repository's
+/// default.
 fn agent_items(key: &PrKey, cx: &App) -> Vec<Item> {
     let choices = Workspaces::global(cx).and_then(|workspaces| {
         let workspaces = workspaces.read(cx);
-        let Pick::Choose(_) = workspaces.pick(&key.repo) else {
+        let Pick::Choose(offered) = workspaces.pick(&key.repo, cx) else {
             return None;
         };
-        let choices: Vec<_> = workspaces
-            .matching(&key.repo)
+        let choices: Vec<_> = offered
             .into_iter()
+            .filter_map(|ix| workspaces.saved().get(ix))
             .map(|stored| (stored.id, workspaces::describe(&stored.entry)))
             .collect();
         Some(choices)

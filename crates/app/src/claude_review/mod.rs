@@ -777,17 +777,18 @@ pub enum Started {
     Focused,
     /// Opened the launch tab, which shows the steps.
     Launched,
-    /// No workspace matches: the settings opened on a new row for one.
+    /// There are no workspaces: the settings opened on a new row for one.
     Settings,
-    /// Several match and none is preferred: nothing started. The header's
-    /// button opens its menu to ask instead, and the palette lists each.
+    /// Several list the repository and none is its default, or none lists
+    /// it: nothing started. The header's button opens its menu to ask
+    /// instead, and the palette lists each.
     Choose,
 }
 
 /// "Review with agent" on `key`: brings its agent's tab forward while it
-/// starts or runs; otherwise starts the agent in the repository's preferred
-/// workspace (or its only one), or opens the settings on a new workspace
-/// for the repository.
+/// starts or runs; otherwise starts the agent in the repository's default
+/// workspace (or the only one that lists it), or opens the settings on a
+/// new workspace for the repository when there are none.
 pub fn start(key: &PrKey, window: &mut Window, cx: &mut App) -> Started {
     if focus_running(key, window, cx) {
         return Started::Focused;
@@ -795,7 +796,7 @@ pub fn start(key: &PrKey, window: &mut Window, cx: &mut App) -> Started {
     let Some(workspaces) = Workspaces::global(cx) else {
         return Started::Settings;
     };
-    let pick = workspaces.read(cx).pick(&key.repo);
+    let pick = workspaces.read(cx).pick(&key.repo, cx);
     match pick {
         Pick::Missing => {
             open_workspace_settings(Some(key), window, cx);
@@ -903,8 +904,8 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
     }
 }
 
-/// Makes workspace `id` the one `key`'s repository uses, saved in the
-/// config, and starts the agent there.
+/// Makes workspace `id` the one `key`'s repository uses (listing the
+/// repository in it when it did not), and starts the agent there.
 pub fn choose_and_launch(key: &PrKey, id: WorkspaceId, cx: &mut App) {
     let Some(workspaces) = Workspaces::global(cx) else {
         return;
@@ -1096,7 +1097,8 @@ mod tests {
         ReviewLaunch {
             label: "r#41".into(),
             workspace: WorkspaceEntry {
-                repo: "o/r".into(),
+                name: "r".into(),
+                repos: vec!["o/r".into()],
                 machine: "devbox".into(),
                 path: "~/src/r".into(),
                 workdir: workdir.map(str::to_owned),

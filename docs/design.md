@@ -694,8 +694,11 @@ web routes and in status `target_url`s is `index_in_repo`, not the run id)
     `command -v` gives an absolute path. The lookup runs off the UI thread;
     the terminal shows "Starting..." until it is done.
   - *Review with agent* (`claude_review/`, `workspaces.rs`): the agent runs
-    interactively in a terminal tab. Each repository has a workspace
-    (`[[workspaces]]` in `config.toml`, edited on the settings page): the
+    interactively in a terminal tab. A workspace (`[[workspaces]]` in
+    `config.toml`, edited on the settings page) has a name and the
+    repositories it is used for; picking it for another repository adds that
+    one, and the one picked last per repository is its default (in
+    `settings.toml`, since the user writes `config.toml`). It holds the
     machine, the repository's directory (a clone the worktree is added off
     at `.claude/worktrees/pr-N`, or an empty one cloned into first), an
     optional working directory, the command and a prompt template. The pull

@@ -147,16 +147,19 @@ impl RepoEntry {
     }
 }
 
-/// `[[workspaces]]`: where "Review with agent" runs for one repository.
+/// `[[workspaces]]`: where "Review with agent" runs: a machine, a directory
+/// there and the agent, for the repositories it lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "WorkspaceTable")]
 pub struct WorkspaceEntry {
-    /// The forge's host; without it, the repository on whichever forge has it.
-    pub host: Option<String>,
-    /// `owner/name`.
-    pub repo: String,
+    /// What the menus and the settings call it; no two workspaces share
+    /// one, ignoring case.
+    pub name: String,
+    /// The repositories it is used for: `owner/name` on any forge, or
+    /// `host/owner/name` on one. Picking it for another repository adds
+    /// that one.
+    pub repos: Vec<String>,
     /// `local` for this PC, or a `Host` of the SSH config.
-    #[serde(default = "local_machine")]
     pub machine: String,
     /// The repository's directory there: a clone the pull request's
     /// worktree is added off, or an empty or missing directory to clone into.
@@ -172,24 +175,114 @@ pub struct WorkspaceEntry {
     /// user's full file and network access (a shell reads any file) while
     /// the pull request's text, which can ask it for anything, is in its
     /// context. Off by default.
-    #[serde(default)]
     pub allow_commands: bool,
-    /// The one "Review with agent" uses for its repository when several
-    /// match; chosen in the button's menu.
-    #[serde(default)]
+    /// An older config's `preferred = true`: the default for its
+    /// repositories until the workspaces are next written, which moves it
+    /// into the settings' per-repository defaults.
     pub preferred: bool,
+}
+
+/// `[[workspaces]]` as the file has it, with the keys older versions wrote:
+/// `repo` (and `host`) for its one repository, and `preferred`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceTable {
+    name: Option<String>,
+    #[serde(default)]
+    repos: Vec<String>,
+    host: Option<String>,
+    repo: Option<String>,
+    #[serde(default = "local_machine")]
+    machine: String,
+    path: String,
+    workdir: Option<String>,
+    command: Option<String>,
+    prompt: Option<String>,
+    #[serde(default)]
+    allow_commands: bool,
+    #[serde(default)]
+    preferred: bool,
+}
+
+impl TryFrom<WorkspaceTable> for WorkspaceEntry {
+    type Error = String;
+
+    /// An older table is named after its repository, which it lists.
+    fn try_from(table: WorkspaceTable) -> Result<Self, String> {
+        let old = table
+            .repo
+            .as_deref()
+            .map(|repo| repo.trim().trim_matches('/'));
+        let listed = match (table.host.as_deref(), old) {
+            (Some(_), None) => {
+                return Err("`host` goes with `repo`; list \"host/owner/name\" in `repos`".into());
+            }
+            (Some(host), Some(repo)) => Some(format!("{}/{repo}", host.trim())),
+            (None, repo) => repo.map(str::to_owned),
+        };
+        let name = table
+            .name
+            .or_else(|| old.map(str::to_owned))
+            .ok_or_else(|| "a workspace needs a `name`".to_owned())?;
+        let mut repos = table.repos;
+        if let Some(listed) = listed
+            && !repos.iter().any(|repo| repo.eq_ignore_ascii_case(&listed))
+        {
+            repos.push(listed);
+        }
+        Ok(Self {
+            name,
+            repos,
+            machine: table.machine,
+            path: table.path,
+            workdir: table.workdir,
+            command: table.command,
+            prompt: table.prompt,
+            allow_commands: table.allow_commands,
+            preferred: table.preferred,
+        })
+    }
 }
 
 fn local_machine() -> String {
     crate::machines::LOCAL_HOST.to_owned()
 }
 
+/// Whether `pattern`, a workspace's `owner/name` (on any forge) or
+/// `host/owner/name`, names `repo`. Forges compare names ignoring case.
+#[must_use]
+pub fn repo_matches(pattern: &str, repo: &RepoRef) -> bool {
+    let pattern = pattern.trim().trim_matches('/');
+    let path = repo.path();
+    pattern.eq_ignore_ascii_case(&path)
+        || pattern.split_once('/').is_some_and(|(host, rest)| {
+            host.eq_ignore_ascii_case(&repo.host) && rest.eq_ignore_ascii_case(&path)
+        })
+}
+
+/// `repo` as a workspace lists it when it is picked for it, and as the
+/// settings key its default workspace: `host/owner/name`.
+#[must_use]
+pub fn repo_pattern(repo: &RepoRef) -> String {
+    format!("{}/{}", repo.host, repo.path())
+}
+
+/// The repository `pattern` names on one forge, when it reads as
+/// `host/owner/name`: a first part with a dot or a port before an owner and
+/// a name.
+#[must_use]
+pub fn pinned_repo(pattern: &str) -> Option<RepoRef> {
+    let (host, path) = pattern.trim().trim_matches('/').split_once('/')?;
+    let (owner, name) = path.rsplit_once('/')?;
+    let named = !owner.is_empty() && !name.is_empty();
+    (named && host.contains(['.', ':'])).then(|| RepoRef::new(host, owner, name))
+}
+
 impl WorkspaceEntry {
-    /// Whether this workspace is for `repo`.
+    /// Whether this workspace lists `repo`.
     #[must_use]
     pub fn is_for(&self, repo: &RepoRef) -> bool {
-        let host = self.host.as_deref().is_none_or(|host| host == repo.host);
-        host && self.repo.trim_matches('/') == repo.path()
+        self.repos.iter().any(|pattern| repo_matches(pattern, repo))
     }
 
     /// The agent's command, `claude` when none is set.
@@ -399,10 +492,15 @@ pub fn render(forges: &[ForgeEntry]) -> String {
          # repos_root = \"~/dev\"\n\
          \n\
          # \"Review with agent\" runs the agent in a terminal, in the pull request's\n\
-         # worktree. One [[workspaces]] per repository says where; the Workspaces\n\
-         # section of the settings page edits them.\n\
-         #   host      optional: the forge's host; default, any forge with that repo\n\
-         #   repo      owner/name\n\
+         # worktree. Each [[workspaces]] says where; the Workspaces section of the\n\
+         # settings page edits them.\n\
+         #   name      what the menus call it, such as \"fandom\"; one per workspace\n\
+         #   repos     the repositories it is used for: \"owner/name\" on any forge, or\n\
+         #             \"host/owner/name\" on one. Picking the workspace for another\n\
+         #             repository in Review with agent's menu adds that one, and the\n\
+         #             one picked last is that repository's default (kept in\n\
+         #             settings.toml). A workspace with none is offered for every\n\
+         #             repository.\n\
          #   machine   \"local\" for this PC, or a Host of ~/.ssh/config\n\
          #   path      the repository's directory there: a clone (the worktree goes in\n\
          #             its .claude/worktrees/pr-N), or an empty or missing directory\n\
@@ -417,10 +515,11 @@ pub fn render(forges: &[ForgeEntry]) -> String {
          #   allow_commands  true lets the agent run commands and edit files: that\n\
          #             gives it your full file and network access while the pull\n\
          #             request's text is in its context. Off by default.\n\
-         #   preferred  true on the one Review with agent uses when several\n\
-         #             workspaces match the repository; its menu sets it.\n\
+         # An older table's repo = \"owner/name\" (with host) still loads, named after\n\
+         # the repository; a save writes name and repos in its place.\n\
          # [[workspaces]]\n\
-         # repo = \"owner/name\"\n\
+         # name = \"name\"\n\
+         # repos = [\"owner/name\"]\n\
          # machine = \"local\"\n\
          # path = \"C:/src/name\"\n\
          # prompt = \"/code-review {url}\"\n",
@@ -473,9 +572,20 @@ fn with_workspaces(text: &str, workspaces: &[WorkspaceEntry]) -> Result<String, 
             tables.push(Table::new());
         }
         let table = tables.get_mut(ix).expect("pushed above");
+        // An older table's first key, `repo` or `host`, gives way to `name`,
+        // which keeps the comments above it.
+        let older = !table.contains_key("name");
+        let first = table
+            .iter()
+            .next()
+            .map(|(key, _)| key.to_owned())
+            .filter(|key| older && LEGACY_WORKSPACE_KEYS.contains(&key.as_str()))
+            .and_then(|key| table.key(&key).map(|key| key.leaf_decor().clone()));
+        for key in LEGACY_WORKSPACE_KEYS {
+            table.remove(key);
+        }
         let fields = [
-            ("host", entry.host.as_deref()),
-            ("repo", Some(entry.repo.as_str())),
+            ("name", Some(entry.name.as_str())),
             ("machine", Some(entry.machine.as_str())),
             ("path", Some(entry.path.as_str())),
             ("workdir", entry.workdir.as_deref()),
@@ -494,6 +604,23 @@ fn with_workspaces(text: &str, workspaces: &[WorkspaceEntry]) -> Result<String, 
                 }
             }
         }
+        let repos: Vec<&str> = entry.repos.iter().map(|repo| repo.trim()).collect();
+        let same = table
+            .get("repos")
+            .and_then(Item::as_array)
+            .is_some_and(|had| {
+                had.iter()
+                    .map(toml_edit::Value::as_str)
+                    .eq(repos.iter().copied().map(Some))
+            });
+        if repos.is_empty() {
+            table.remove("repos");
+        } else if !same {
+            table.insert(
+                "repos",
+                value(repos.into_iter().collect::<toml_edit::Array>()),
+            );
+        }
         for (name, on) in [
             ("allow_commands", entry.allow_commands),
             ("preferred", entry.preferred),
@@ -508,12 +635,41 @@ fn with_workspaces(text: &str, workspaces: &[WorkspaceEntry]) -> Result<String, 
                 }
             }
         }
+        if older {
+            let rank = |key: &str| {
+                WORKSPACE_KEYS
+                    .iter()
+                    .position(|known| *known == key)
+                    .unwrap_or(WORKSPACE_KEYS.len())
+            };
+            table.sort_values_by(|a, _, b, _| rank(a).cmp(&rank(b)));
+            if let (Some(decor), Some(mut name)) = (first, table.key_mut("name")) {
+                *name.leaf_decor_mut() = decor;
+            }
+        }
     }
     if tables.is_empty() {
         doc.remove("workspaces");
     }
     Ok(doc.to_string())
 }
+
+/// A `[[workspaces]]` table's keys in the order a save writes them.
+const WORKSPACE_KEYS: [&str; 9] = [
+    "name",
+    "repos",
+    "machine",
+    "path",
+    "workdir",
+    "command",
+    "prompt",
+    "allow_commands",
+    "preferred",
+];
+
+/// The keys only older `[[workspaces]]` tables have; a save writes `name`
+/// and `repos` instead.
+const LEGACY_WORKSPACE_KEYS: [&str; 2] = ["host", "repo"];
 
 /// Removes the `[[repos]]` tables for `repo` from the config at `path`,
 /// leaving the rest of the file (comments, order, the other tables) as it
@@ -1152,10 +1308,40 @@ host = \"git.example.org\"
 
     fn workspace(repo: &str, path: &str) -> WorkspaceEntry {
         WorkspaceEntry {
-            repo: repo.into(),
+            name: repo.into(),
+            repos: vec![repo.into()],
             machine: "local".into(),
             path: path.into(),
             ..WorkspaceEntry::default()
+        }
+    }
+
+    #[test]
+    fn an_older_workspace_is_named_after_its_repository() {
+        let config = Config::parse(
+            "[[workspaces]]\nrepo = \"o/a\"\npath = \"/a\"\npreferred = true\n\n\
+             [[workspaces]]\nhost = \"gitlab.com\"\nrepo = \"/group/sub/b/\"\npath = \"/b\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.workspaces,
+            [
+                WorkspaceEntry {
+                    preferred: true,
+                    ..workspace("o/a", "/a")
+                },
+                WorkspaceEntry {
+                    name: "group/sub/b".into(),
+                    repos: vec!["gitlab.com/group/sub/b".into()],
+                    ..workspace("", "/b")
+                },
+            ]
+        );
+        for bad in [
+            "[[workspaces]]\npath = \"/a\"\n",
+            "[[workspaces]]\nname = \"x\"\nhost = \"github.com\"\npath = \"/a\"\n",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
         }
     }
 
@@ -1166,32 +1352,57 @@ host = \"git.example.org\"
         let mine = format!(
             "{}\n# my note about workspaces\n[[workspaces]]\n# the main one\nrepo = \"o/a\"\n\
              machine = \"local\"\npath = \"C:/src/a\"\n\n[[workspaces]]\nrepo = \"o/gone\"\n\
-             path = \"/x\"\n",
+             path = \"/x\"\n\n[[workspaces]]\n# fandom's own\nname = \"fandom\"\n\
+             repos = [ \"o/live-mcp\",  \"gitlab.com/g/flabs\" ] # spaced as I like\n\
+             machine = \"fandom\"\npath = \"~/dev/fandom/live-mcp\"\n",
             render(&[github()])
         );
         std::fs::write(&path, &mine).unwrap();
         let config = Config::parse(&mine).unwrap();
         assert_eq!(config.workspaces[1].machine, "local", "local by default");
+        assert_eq!(
+            config.workspaces[2].repos,
+            ["o/live-mcp", "gitlab.com/g/flabs"]
+        );
 
         let mut kept = config.workspaces[0].clone();
         kept.allow_commands = true;
         kept.prompt = Some("/code-review {url}\nthen \"more\"".into());
         kept.workdir = Some("C:/src/me".into());
+        kept.repos.push("github.com/o/a2".into());
+        let fandom = WorkspaceEntry {
+            workdir: Some("~/dev/flabs".into()),
+            ..config.workspaces[2].clone()
+        };
         let added = WorkspaceEntry {
-            host: Some("github.com".into()),
+            name: "devbox b".into(),
+            repos: vec!["github.com/o/b".into()],
             machine: "devbox".into(),
             command: Some("claude --model opus".into()),
             preferred: true,
             ..workspace("o/b", "~/src/b")
         };
-        save_workspaces(&path, &[kept.clone(), added.clone()]).unwrap();
+        // Tables are kept by position: the second becomes another workspace.
+        let other = WorkspaceEntry {
+            name: "other".into(),
+            repos: vec!["o/other".into()],
+            ..config.workspaces[1].clone()
+        };
+        let saved = [kept.clone(), other, fandom.clone(), added.clone()];
+        save_workspaces(&path, &saved).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# my note about workspaces"), "{text}");
-        assert!(text.contains("# the main one"), "{text}");
+        assert!(text.contains("# the main one\nname = \"o/a\"\n"), "{text}");
+        assert!(text.contains("# fandom's own"), "{text}");
+        assert!(
+            text.contains("repos = [ \"o/live-mcp\",  \"gitlab.com/g/flabs\" ] # spaced as I like"),
+            "an unchanged list keeps its formatting: {text}"
+        );
         assert!(text.contains("# One [[forges]] per forge account."));
         assert!(!text.contains("o/gone"));
+        assert!(!text.contains("\nrepo = "), "the older key is gone: {text}");
         let back = Config::parse(&text).unwrap();
-        assert_eq!(back.workspaces, [kept, added]);
+        assert_eq!(back.workspaces, saved);
         assert_eq!(back.forges, [github()], "the rest is as it was");
 
         save_workspaces(&path, &[]).unwrap();
@@ -1210,12 +1421,27 @@ host = \"git.example.org\"
     fn workspaces_match_their_repository() {
         let repo = RepoRef::new("github.com", "o", "a");
         assert!(workspace("o/a", "/a").is_for(&repo));
+        assert!(workspace("O/A/", "/a").is_for(&repo), "ignoring case");
+        assert!(workspace("github.com/o/a", "/a").is_for(&repo));
         assert!(!workspace("o/b", "/a").is_for(&repo));
-        let other_host = WorkspaceEntry {
-            host: Some("gitlab.com".into()),
+        assert!(!workspace("gitlab.com/o/a", "/a").is_for(&repo));
+        let none = WorkspaceEntry {
+            repos: Vec::new(),
             ..workspace("o/a", "/a")
         };
-        assert!(!other_host.is_for(&repo));
+        assert!(!none.is_for(&repo), "an empty list names none");
+        let nested = RepoRef::new("gitlab.com", "group/sub", "a");
+        assert!(workspace("group/sub/a", "/a").is_for(&nested));
+        assert!(workspace("gitlab.com/group/sub/a", "/a").is_for(&nested));
+        assert_eq!(repo_pattern(&nested), "gitlab.com/group/sub/a");
+        assert_eq!(pinned_repo("gitlab.com/group/sub/a"), Some(nested));
+        assert_eq!(
+            pinned_repo("git.example.org:2222/o/a/"),
+            Some(RepoRef::new("git.example.org:2222", "o", "a"))
+        );
+        for unpinned in ["o/a", "group/sub/a", "github.com/a", "github.com//a"] {
+            assert_eq!(pinned_repo(unpinned), None, "{unpinned}");
+        }
         assert_eq!(workspace("o/a", "/a").command(), "claude");
     }
 

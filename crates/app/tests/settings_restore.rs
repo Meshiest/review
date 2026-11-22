@@ -66,6 +66,9 @@ fn changed() -> Settings {
             split_ratio: Some(0.4),
             collapse_viewed: false,
         },
+        workspaces: app::settings::WorkspaceSettings {
+            defaults: [("gitlab.com/g/flabs".to_owned(), "fandom".to_owned())].into(),
+        },
     }
 }
 

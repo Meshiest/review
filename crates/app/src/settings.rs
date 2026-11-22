@@ -6,6 +6,7 @@
 //! fonts along. Reading and writing block; the app calls them from a
 //! background task.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -118,6 +119,26 @@ pub struct Settings {
     pub conversation: ConversationSettings,
     #[serde(skip_serializing_if = "DiffSettings::is_default")]
     pub diff: DiffSettings,
+    #[serde(skip_serializing_if = "WorkspaceSettings::is_default")]
+    pub workspaces: WorkspaceSettings,
+}
+
+/// What the app remembers about the workspaces of `config.toml`, which the
+/// user writes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkspaceSettings {
+    /// The workspace's name "Review with agent" uses for a repository, by
+    /// `host/owner/name` (or an older workspace's `owner/name`): the one
+    /// last picked for it.
+    pub defaults: BTreeMap<String, String>,
+}
+
+impl WorkspaceSettings {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The diff view's choices.
@@ -265,6 +286,7 @@ impl Default for Settings {
             inbox: InboxSettings::default(),
             conversation: ConversationSettings::default(),
             diff: DiffSettings::default(),
+            workspaces: WorkspaceSettings::default(),
         }
     }
 }
@@ -632,6 +654,9 @@ mod tests {
             diff: DiffSettings {
                 split_ratio: Some(0.625),
                 collapse_viewed: false,
+            },
+            workspaces: WorkspaceSettings {
+                defaults: [("github.com/o/live-mcp".to_owned(), "fandom".to_owned())].into(),
             },
         };
         assert_eq!(Settings::parse(&settings.render()).unwrap(), settings);
