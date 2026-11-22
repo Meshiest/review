@@ -1353,13 +1353,20 @@ impl Render for SectionBody {
                 .child(note)
                 .into_any_element(),
             (false, Section::Inbox) => content.unwrap_or_else(|| div().into_any_element()),
+            // The scrollbar is drawn over the list, not in it: a child of
+            // the scrolled element scrolls with the rows, its thumb with it.
             (false, _) => div()
-                .id("section-scroll")
                 .flex_1()
                 .min_h_0()
-                .track_scroll(&self.scroll)
-                .overflow_y_scroll()
-                .children(content)
+                .relative()
+                .child(
+                    div()
+                        .id("section-scroll")
+                        .size_full()
+                        .track_scroll(&self.scroll)
+                        .overflow_y_scroll()
+                        .children(content),
+                )
                 .vertical_scrollbar(&self.scroll)
                 .into_any_element(),
         };

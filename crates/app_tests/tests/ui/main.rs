@@ -34,6 +34,7 @@ mod navigation;
 mod palette;
 mod pipelines;
 mod review_marks;
+mod scrollbars;
 mod sections;
 mod settings;
 mod sidebar;

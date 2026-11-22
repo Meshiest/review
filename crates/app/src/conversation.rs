@@ -1042,14 +1042,16 @@ impl Render for ConversationPanel {
                         .child(self.side.clone()),
                 )
             })
-            .child(body)
-            .vertical_scrollbar(&self.scroll);
+            .child(body);
+        // The scrollbar over the scrolled element, not in it, where it
+        // would scroll away with the conversation.
         let scrolled = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(scroll)
+            .vertical_scrollbar(&self.scroll)
             .child(self.autoscroll.overlay(ui::scroll_style(&t).autoscroll))
             .children(self.find_overlay());
         let content = h_flex()
