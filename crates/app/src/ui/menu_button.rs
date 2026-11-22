@@ -80,9 +80,10 @@ impl RenderOnce for MenuTrigger {
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// A main action and a chevron that opens a menu of the others, as one
-/// toolbar control: [`CONTROL_HEIGHT`] tall, the secondary look, a hairline
-/// between the two parts. The main part's id is `id`, the chevron's
+/// A main action and a chevron that opens a menu of the others (or does
+/// what [`SplitButton::on_chevron`] says), as one toolbar control:
+/// [`CONTROL_HEIGHT`] tall, the secondary look, a hairline between the two
+/// parts. The main part's id is `id`, the chevron's
 /// `{id}-menu`; both are `debug_selector`s too.
 #[derive(IntoElement)]
 pub struct SplitButton {
@@ -91,6 +92,8 @@ pub struct SplitButton {
     disabled: bool,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
+    /// What the chevron does without a menu.
+    on_chevron: Option<ClickHandler>,
     badge: Option<AnyElement>,
 }
 
@@ -102,6 +105,7 @@ impl SplitButton {
             disabled: false,
             on_click: None,
             menu: None,
+            on_chevron: None,
             badge: None,
         }
     }
@@ -138,6 +142,17 @@ impl SplitButton {
         self.menu = Some(Rc::new(build));
         self
     }
+
+    /// What a click on the chevron does in place of a menu: opens a picker
+    /// of its own, say.
+    #[must_use]
+    pub fn on_chevron(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_chevron = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for SplitButton {
@@ -172,9 +187,9 @@ impl RenderOnce for SplitButton {
             .overflow_hidden()
             .small(&t)
             .child(main);
-        let Some(menu) = self.menu else {
+        if self.menu.is_none() && self.on_chevron.is_none() {
             return unit.into_any_element();
-        };
+        }
         let menu_id = format!("{id}-menu");
         let selector = menu_id.clone();
         // Inside the unit's border: the chevron is as wide as it is tall.
@@ -192,14 +207,21 @@ impl RenderOnce for SplitButton {
                     .size(px(12.0))
                     .text_color(c.text_secondary),
             );
+        let chevron = match (self.menu, self.on_chevron) {
+            (Some(menu), _) => MenuTrigger::new(chevron)
+                .open_bg(c.selected)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
+                    menu(popup, window, cx)
+                })
+                .into_any_element(),
+            (None, handler) => chevron
+                .when_some(handler, |el, handler| {
+                    el.on_click(move |event, window, cx| handler(event, window, cx))
+                })
+                .into_any_element(),
+        };
         unit.child(div().w(px(1.0)).h_full().bg(c.border_strong))
-            .child(
-                MenuTrigger::new(chevron)
-                    .open_bg(c.selected)
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
-                        menu(popup, window, cx)
-                    }),
-            )
+            .child(chevron)
             .into_any_element()
     }
 }

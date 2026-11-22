@@ -1,6 +1,7 @@
 //! Terminals and the machines they run on: the machine picker that "New
-//! terminal" (`Ctrl+\``) and "Open on machine" share, and the pull request
-//! worktrees "Open on machine" makes before it starts its command there.
+//! terminal" (`Ctrl+\``) and "Open on machine" share (the latter listing
+//! the workspaces first), and the pull request worktrees "Open on machine"
+//! makes before it starts its command there.
 //!
 //! The shell places the terminal panels; this module says what to start and
 //! where (a [`TerminalsEvent::Open`]). A launch that makes a worktree opens
@@ -30,12 +31,14 @@ use term::SessionConfig;
 use crate::agent::{self, ConfigCheck, LaunchMode};
 use crate::checklist::{Checklist, Purpose as StepsFor};
 use crate::claude_review::{self, ReviewLaunch};
+use crate::config::WorkspaceEntry;
 use crate::machines::{self, Machine, Place};
 use crate::model::{ForgeKind, PrKey};
 use crate::panels::PanelKind;
 use crate::session::{OpenMode, Session};
 use crate::terminal_panel::{Retry, TerminalPanel};
 use crate::ui::{self, Button, ButtonKind, TextExt as _};
+use crate::workspaces::{self, Offer, WorkspaceId, Workspaces};
 use crate::worktrees::{self, Step, WorktreeInfo};
 
 actions!(
@@ -93,7 +96,41 @@ pub struct Prepared {
 struct Launch<'a> {
     key: &'a PrKey,
     machine: &'a Machine,
-    review: Option<&'a ReviewLaunch>,
+    via: &'a Via,
+}
+
+/// What a launch is for: where its worktree goes and what starts there.
+#[derive(Clone, Debug)]
+pub enum Via {
+    /// "Open on machine" on a machine: its command, in a worktree of the
+    /// repository the app owns there.
+    Machine,
+    /// "Open on machine" in a workspace: a shell, which loads none of the
+    /// checkout's agent config, in a worktree off the workspace's
+    /// directory.
+    Workspace(WorkspaceEntry),
+    /// "Review with agent": the workspace's agent, prompt and MCP server.
+    Review(Box<ReviewLaunch>),
+}
+
+impl Via {
+    #[must_use]
+    pub fn review(&self) -> Option<&ReviewLaunch> {
+        match self {
+            Self::Review(review) => Some(review),
+            Self::Machine | Self::Workspace(_) => None,
+        }
+    }
+
+    /// The workspace whose directory the worktree goes off.
+    #[must_use]
+    pub fn workspace(&self) -> Option<&WorkspaceEntry> {
+        match self {
+            Self::Machine => None,
+            Self::Workspace(workspace) => Some(workspace),
+            Self::Review(review) => Some(&review.workspace),
+        }
+    }
 }
 
 /// What a launch's tab shows before its program starts.
@@ -126,16 +163,16 @@ pub struct PendingLaunch {
     pub prepared: Prepared,
     /// The second step: the user asked to trust the files and now confirms.
     pub confirming: bool,
-    /// "Review with agent": the workspace's agent, prompt and MCP server
-    /// instead of the machine's command.
-    pub review: Option<ReviewLaunch>,
+    /// The machine's command, or "Review with agent"'s agent, prompt and
+    /// MCP server.
+    pub via: Via,
 }
 
 impl PendingLaunch {
     /// The command that starts.
     #[must_use]
     pub fn command(&self) -> &str {
-        match &self.review {
+        match self.via.review() {
             Some(review) => review.workspace.command(),
             None => self.machine.command(),
         }
@@ -699,8 +736,8 @@ impl Where {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purpose {
     NewTerminal,
-    /// Make sure the pull request's worktree is there, then run the
-    /// machine's command in it.
+    /// Make sure the pull request's worktree is there, then open a shell in
+    /// it in a workspace, or on a machine run the machine's command.
     OpenOn(PrKey),
 }
 
@@ -743,6 +780,9 @@ pub enum WorktreeState {
 struct Picker {
     purpose: Purpose,
     at: Where,
+    /// The workspaces listed before the machines, for "Open on machine".
+    workspaces: Vec<Offer>,
+    /// The row picked by Enter: the workspaces count first.
     selected: usize,
     /// Where focus goes back when it closes.
     previous: Option<FocusHandle>,
@@ -882,6 +922,14 @@ impl Terminals {
         &self.machines
     }
 
+    /// The workspaces the open picker lists before its machines, for tests.
+    #[must_use]
+    pub fn listed_workspaces(&self) -> &[Offer] {
+        self.picker
+            .as_ref()
+            .map_or(&[], |picker| picker.workspaces.as_slice())
+    }
+
     #[must_use]
     pub fn worktree(&self, key: &PrKey) -> Option<&WorktreeState> {
         self.worktrees.get(key)
@@ -947,14 +995,22 @@ impl Terminals {
         }
     }
 
-    /// Opens the picker for `purpose`, with focus on it.
+    /// Opens the picker for `purpose`, with focus on it: for "Open on
+    /// machine" the workspaces that list the repository, the others, then
+    /// the machines, the repository's default workspace selected.
     pub fn open_picker(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
         self.machines = self.machines(cx);
+        let workspaces = match (&purpose, Workspaces::global(cx)) {
+            (Purpose::OpenOn(key), Some(workspaces)) => workspaces.read(cx).offers(&key.repo, cx),
+            _ => Vec::new(),
+        };
+        let selected = workspaces.iter().position(|offer| offer.used).unwrap_or(0);
         let previous = window.focused(cx);
         self.picker = Some(Picker {
             purpose,
             at: Where::default(),
-            selected: 0,
+            workspaces,
+            selected,
             previous,
         });
         window.focus(&self.focus, cx);
@@ -978,8 +1034,8 @@ impl Terminals {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.machines.len();
         if let Some(picker) = &mut self.picker
+            && let count = picker.workspaces.len() + self.machines.len()
             && count > 0
         {
             picker.selected = (picker.selected as isize + by).rem_euclid(count as isize) as usize;
@@ -987,12 +1043,28 @@ impl Terminals {
         }
     }
 
-    /// Picks machine `ix` of the open picker.
+    /// Picks row `ix` of the open picker: one of its workspaces, which
+    /// becomes the repository's default as in "Review with agent"'s menu,
+    /// or after them a machine.
     pub fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(machine) = self.machines.get(ix).cloned() else {
+        let offered = self
+            .picker
+            .as_ref()
+            .map_or(0, |picker| picker.workspaces.len());
+        let machine = ix
+            .checked_sub(offered)
+            .and_then(|ix| self.machines.get(ix).cloned());
+        if ix >= offered && machine.is_none() {
+            return;
+        }
+        let Some(picker) = self.close_picker(window, cx) else {
             return;
         };
-        let Some(picker) = self.close_picker(window, cx) else {
+        let Some(machine) = machine else {
+            if let (Purpose::OpenOn(key), Some(offer)) = (picker.purpose, picker.workspaces.get(ix))
+            {
+                self.choose_and_open(key, offer.id, picker.at, cx);
+            }
             return;
         };
         match picker.purpose {
@@ -1015,6 +1087,113 @@ impl Terminals {
             spec: Box::new(spec),
             at,
         });
+    }
+
+    /// "Open on machine" from the pull request's header: in the
+    /// repository's default workspace (or the only one that lists it), else
+    /// the picker asks.
+    pub fn open_or_pick(&mut self, key: PrKey, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = Workspaces::global(cx).and_then(|workspaces| {
+            Some(workspaces.read(cx).for_repo(&key.repo, cx)?.entry.clone())
+        });
+        match workspace {
+            Some(workspace) => self.open_in(key, workspace, Where::default(), cx),
+            None => self.open_picker(Purpose::OpenOn(key), window, cx),
+        }
+    }
+
+    /// Makes workspace `id` the one `key`'s repository uses (listing the
+    /// repository in it when it did not), and opens the pull request there.
+    pub fn choose_and_open(
+        &mut self,
+        key: PrKey,
+        id: WorkspaceId,
+        at: Where,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(workspace) = workspaces::choose(&key.repo, id, cx) {
+            self.open_in(key, workspace, at, cx);
+        }
+    }
+
+    /// The machine `workspace` runs on, among those a picker offers now;
+    /// else why there is none, for its launch tab.
+    ///
+    /// # Errors
+    /// When it names neither this PC nor a host of the SSH config.
+    pub fn workspace_machine(
+        &self,
+        workspace: &WorkspaceEntry,
+        cx: &App,
+    ) -> Result<Machine, String> {
+        self.machines(cx)
+            .into_iter()
+            .find(|machine| workspaces::machine_key(machine) == workspace.machine)
+            .ok_or_else(|| {
+                format!(
+                    "the workspace's machine {} is neither this PC nor a host of the SSH config",
+                    workspace.machine
+                )
+            })
+    }
+
+    /// "Open on machine" in `workspace`: opens a tab with the steps, makes
+    /// the pull request's worktree off the workspace's directory on its
+    /// machine as "Review with agent" does, then opens a shell there in
+    /// that tab.
+    pub fn open_in(
+        &mut self,
+        key: PrKey,
+        workspace: WorkspaceEntry,
+        at: Where,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = self.workspace_machine(&workspace, cx);
+        let retry: Retry = {
+            let (key, workspace) = (key.clone(), workspace.clone());
+            Rc::new(move |_, cx| {
+                if let Some(terminals) = Terminals::global(cx) {
+                    terminals.update(cx, |terminals, cx| {
+                        terminals.open_in(key.clone(), workspace.clone(), at, cx);
+                    });
+                }
+            })
+        };
+        let tab = LaunchTab {
+            title: format!(
+                "{} \u{b7} {}",
+                claude_review::pr_label(&key, cx),
+                workspace.name
+            ),
+            machine: machine.as_ref().map_or_else(
+                |_| workspace.machine.clone(),
+                |machine| machine.name.clone(),
+            ),
+            checklist: Checklist::plan(
+                StepsFor::Command,
+                workspace.machine != machines::LOCAL_HOST,
+            ),
+            retry,
+            cancel: Some(Self::cancel_for(&key)),
+        };
+        self.open_launch_tab(&key, tab, at, cx);
+        let machine = match machine {
+            Ok(machine) => machine,
+            Err(error) => {
+                self.fail(key, &workspace.machine, error, cx);
+                return;
+            }
+        };
+        let job = agent::prepare_workspace_job(
+            Session::global(cx).read(cx),
+            &key,
+            &machine,
+            &workspace,
+            None,
+            None,
+            &self.fixture_root,
+        );
+        self.run_job(key, machine, at, job, Via::Workspace(workspace), cx);
     }
 
     /// Opens a tab with the steps, makes the pull request's worktree on
@@ -1045,7 +1224,7 @@ impl Terminals {
         };
         self.open_launch_tab(&key, tab, at, cx);
         let job = self.worktree_job(&key, &machine, cx);
-        self.run_job(key, machine, at, job, None, cx);
+        self.run_job(key, machine, at, job, Via::Machine, cx);
     }
 
     /// "Review with agent": makes the pull request's worktree where the
@@ -1061,16 +1240,23 @@ impl Terminals {
         context: String,
         cx: &mut Context<Self>,
     ) {
-        let job = agent::prepare_review_job(
+        let job = agent::prepare_workspace_job(
             Session::global(cx).read(cx),
             &key,
             &machine,
             &review.workspace,
-            context,
+            Some(context),
             review.mcp.clone(),
             &self.fixture_root,
         );
-        self.run_job(key, machine, Where::Split, job, Some(review), cx);
+        self.run_job(
+            key,
+            machine,
+            Where::Split,
+            job,
+            Via::Review(Box::new(review)),
+            cx,
+        );
     }
 
     /// `key`'s launch failed before its job ran: its tab shows `error`.
@@ -1092,10 +1278,10 @@ impl Terminals {
         machine: Machine,
         at: Where,
         job: Result<WorktreeJob, String>,
-        review: Option<ReviewLaunch>,
+        via: Via,
         cx: &mut Context<Self>,
     ) {
-        let purpose = if review.is_some() {
+        let purpose = if via.review().is_some() {
             StepsFor::Review
         } else {
             StepsFor::Command
@@ -1117,7 +1303,7 @@ impl Terminals {
         let job = match job {
             Ok(job) => job,
             Err(error) => {
-                claude_review::forget(review.as_ref(), cx);
+                claude_review::forget(via.review(), cx);
                 self.fail(key, &machine.name, error, cx);
                 return;
             }
@@ -1161,7 +1347,7 @@ impl Terminals {
                             machine.clone(),
                             at,
                             *prepared,
-                            review.clone(),
+                            via.clone(),
                             cx,
                         ),
                         Err(Ok(Outcome::Clone { spec, dir })) => {
@@ -1192,7 +1378,7 @@ impl Terminals {
                         next,
                         WorktreeState::Failed { .. } | WorktreeState::Cloning { .. }
                     ) {
-                        claude_review::forget(review.as_ref(), cx);
+                        claude_review::forget(via.review(), cx);
                     }
                     this.worktrees.insert(task_key.clone(), next);
                     cx.notify();
@@ -1206,8 +1392,8 @@ impl Terminals {
                 return;
             }
             let removal = this.update(cx, |this, cx| {
-                claude_review::forget(review.as_ref(), cx);
-                this.remove_canceled(&task_key, &machine, review.as_ref(), cx)
+                claude_review::forget(via.review(), cx);
+                this.remove_canceled(&task_key, &machine, &via, cx)
             });
             let removed = match removal {
                 Ok(Some(removal)) => removal
@@ -1252,25 +1438,32 @@ impl Terminals {
     }
 
     /// Removes a canceled launch's worktree off the main thread, as "Clean
-    /// up" does: from the review's workspace directory, or for "Open on
-    /// machine" from the repository the app owns there. `None` when there is
-    /// nothing to remove (a fixtures run's plain folder).
+    /// up" does: from the workspace's directory, or for "Open on machine" on
+    /// a machine from the repository the app owns there. `None` when there
+    /// is nothing to remove (a fixtures run's plain folder).
     fn remove_canceled(
         &self,
         key: &PrKey,
         machine: &Machine,
-        review: Option<&ReviewLaunch>,
+        via: &Via,
         cx: &App,
     ) -> Option<futures::channel::oneshot::Receiver<Result<Option<String>, String>>> {
         if self.fixtures {
             return None;
         }
-        let (dir, diff_dir) = match review {
-            Some(review) => (
+        let (dir, diff_dir) = match via {
+            Via::Review(review) => (
                 review.workspace.path.trim().to_owned(),
                 review.diff_dir.clone(),
             ),
-            None => {
+            Via::Workspace(workspace) => {
+                let objects = &Session::global(cx).read(cx).services()?.objects;
+                (
+                    workspace.path.trim().to_owned(),
+                    Some(objects.diff_dir(&key.repo)),
+                )
+            }
+            Via::Machine => {
                 let objects = &Session::global(cx).read(cx).services()?.objects;
                 // Where [`worktrees::ensure_local`] and
                 // [`worktrees::ensure_remote`] put it.
@@ -1333,9 +1526,10 @@ impl Terminals {
         machine: Machine,
         at: Where,
         prepared: Prepared,
-        review: Option<ReviewLaunch>,
+        via: Via,
         cx: &mut Context<Self>,
     ) -> WorktreeState {
+        let review = via.review();
         if review.is_some()
             && let Err(error) = claude_review::refuse_links(&prepared.links)
         {
@@ -1345,19 +1539,18 @@ impl Terminals {
                 error,
             };
         }
-        let command = review
-            .as_ref()
-            .map_or(machine.command(), |review| review.workspace.command());
-        if agent::needs_choice(command, &prepared.check) {
+        let command = review.map_or(machine.command(), |review| review.workspace.command());
+        let shell = matches!(via, Via::Workspace(_));
+        if !shell && agent::needs_choice(command, &prepared.check) {
             if let Some(old) = self.pending.take() {
-                claude_review::forget(old.review.as_ref(), cx);
+                claude_review::forget(old.via.review(), cx);
                 self.steps(&old.key, cx, |steps| {
                     steps.fail("Another launch asked first, so this one stopped.".to_owned());
                 });
                 self.worktrees
                     .insert(old.key, WorktreeState::Ready(old.prepared.info));
             }
-            let start = start_step(review.as_ref());
+            let start = start_step(review);
             self.steps(&key, cx, |steps| {
                 steps.block(start, "Choose how it starts in the dialog.".to_owned());
             });
@@ -1368,14 +1561,14 @@ impl Terminals {
                 at,
                 prepared,
                 confirming: false,
-                review,
+                via,
             });
             return state;
         }
         let launch = Launch {
             key: &key,
             machine: &machine,
-            review: review.as_ref(),
+            via: &via,
         };
         self.launch(launch, prepared, LaunchMode::Safe, cx)
     }
@@ -1389,15 +1582,18 @@ impl Terminals {
         mode: LaunchMode,
         cx: &mut Context<Self>,
     ) -> WorktreeState {
-        let Launch {
-            key,
-            machine,
-            review,
-        } = launch;
+        let Launch { key, machine, via } = launch;
+        let review = via.review();
         self.steps(key, cx, |steps| steps.reach(start_step(review)));
-        let spec = match review {
-            Some(review) => claude_review::launch_spec(key, machine, &prepared, review, mode),
-            None => agent::launch_spec(machine, &prepared.info, mode),
+        let spec = match via {
+            Via::Review(review) => {
+                claude_review::launch_spec(key, machine, &prepared, review, mode)
+            }
+            Via::Workspace(_) => Ok(TerminalSpec {
+                cwd: Some(prepared.info.path.clone()),
+                ..TerminalSpec::shell_on(machine)
+            }),
+            Via::Machine => agent::launch_spec(machine, &prepared.info, mode),
         };
         let spec = match spec {
             Ok(spec) => spec,
@@ -1433,11 +1629,11 @@ impl Terminals {
         let launch = Launch {
             key: &pending.key,
             machine: &pending.machine,
-            review: pending.review.as_ref(),
+            via: &pending.via,
         };
         let state = self.launch(launch, pending.prepared, mode, cx);
         if matches!(state, WorktreeState::Failed { .. }) {
-            claude_review::forget(pending.review.as_ref(), cx);
+            claude_review::forget(pending.via.review(), cx);
         }
         self.worktrees.insert(pending.key, state);
         cx.notify();
@@ -1456,7 +1652,7 @@ impl Terminals {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        claude_review::forget(pending.review.as_ref(), cx);
+        claude_review::forget(pending.via.review(), cx);
         self.steps(&pending.key, cx, |steps| {
             steps.fail("You canceled the launch; the worktree stays.".to_owned());
         });
@@ -1522,21 +1718,14 @@ impl Terminals {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_where(at, cx)))
                 .child(at.label())
         });
-        let rows = self.machines.iter().enumerate().map(|(ix, machine)| {
+        // Row `ix` of the list (the workspaces count first), drawn as
+        // `id`-`n`.
+        let row = |ix: usize, id: &'static str, n: usize, icon: IconName, text: [String; 2]| {
+            let [name, detail] = text;
             let selected = ix == picker.selected;
-            let icon = if machine.is_local() {
-                IconName::Monitor
-            } else {
-                IconName::Server
-            };
-            let detail = if machine.fixture {
-                format!("{}; invented, never connected", machine.detail())
-            } else {
-                machine.detail()
-            };
             h_flex()
-                .id(("machine-row", ix))
-                .debug_selector(move || format!("machine-row-{ix}"))
+                .id((id, n))
+                .debug_selector(move || format!("{id}-{n}"))
                 .h(px(40.0))
                 .px(px(10.0))
                 .gap(px(10.0))
@@ -1550,12 +1739,13 @@ impl Terminals {
                 .child(
                     v_flex()
                         .min_w_0()
+                        .flex_1()
                         .child(
                             div()
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c.text)
-                                .child(machine.name.clone()),
+                                .child(name),
                         )
                         .child(
                             div()
@@ -1565,8 +1755,65 @@ impl Terminals {
                                 .child(detail),
                         ),
                 )
+        };
+        let label = |id: &'static str, text: &'static str| {
+            div()
+                .debug_selector(move || id.into())
+                .pt(px(4.0))
+                .px(px(10.0))
+                .tiny(&t)
+                .text_color(c.text_muted)
+                .child(text)
                 .into_any_element()
-        });
+        };
+        let offered = picker.workspaces.len();
+        let listed = picker
+            .workspaces
+            .iter()
+            .filter(|offer| offer.listed)
+            .count();
+        let mut rows = Vec::with_capacity(offered + self.machines.len() + 3);
+        for (ix, offer) in picker.workspaces.iter().enumerate() {
+            if ix == 0 && offer.listed {
+                rows.push(label("picker-label-workspaces", "Workspaces"));
+            }
+            if ix == listed {
+                // Picking one of these lists the repository in it.
+                rows.push(label("picker-label-others", "Other workspaces"));
+            }
+            let entry = &offer.entry;
+            let machine = if entry.machine == machines::LOCAL_HOST {
+                machines::THIS_PC
+            } else {
+                entry.machine.as_str()
+            };
+            let text = [entry.name.clone(), format!("{machine}: {}", entry.path)];
+            // The repository's default is checked.
+            let check = offer.used.then(|| {
+                Icon::new(IconName::Check)
+                    .size(px(14.0))
+                    .text_color(c.text_secondary)
+            });
+            let row = row(ix, "picker-workspace", ix, IconName::Folder, text);
+            rows.push(row.children(check).into_any_element());
+        }
+        if offered > 0 {
+            rows.push(label("picker-label-machines", "Machines"));
+        }
+        for (n, machine) in self.machines.iter().enumerate() {
+            let icon = if machine.is_local() {
+                IconName::Monitor
+            } else {
+                IconName::Server
+            };
+            let detail = if machine.fixture {
+                format!("{}; invented, never connected", machine.detail())
+            } else {
+                machine.detail()
+            };
+            let text = [machine.name.clone(), detail];
+            rows.push(row(offered + n, "machine-row", n, icon, text).into_any_element());
+        }
         div()
             .id("machine-picker-layer")
             .absolute()
@@ -1644,12 +1891,19 @@ impl Terminals {
                                 .debug_selector(|| "picker-worktree-note".into())
                                 .tiny(&t)
                                 .text_color(c.text_muted)
-                                .child(
+                                .child(if offered > 0 {
+                                    "A workspace adds the worktree off its directory and opens \
+                                     a shell there, and is this repository's from then on. A \
+                                     machine puts it in a repository the app owns (its data \
+                                     folder here, ~/.cache/review over SSH), outside your \
+                                     clones; Claude starts without the pull request's agent \
+                                     config, and any other command asks first."
+                                } else {
                                     "The worktree goes in a repository the app owns (its data \
                                      folder here, ~/.cache/review over SSH), outside your clones. \
                                      Claude starts without the pull request's agent config; \
-                                     any other command asks first.",
-                                ),
+                                     any other command asks first."
+                                }),
                         )
                     })
                     .child(ui::divider(cx))
@@ -1707,8 +1961,8 @@ impl Terminals {
             ),
         };
         let workdir = pending
-            .review
-            .as_ref()
+            .via
+            .review()
             .and_then(|review| review.workspace.workdir())
             .filter(|_| safe && check.needs_choice());
         let lead = match workdir {
@@ -1750,7 +2004,7 @@ impl Terminals {
                 )
                 .into_any_element()
         });
-        let place = if pending.review.is_some() {
+        let place = if pending.via.workspace().is_some() {
             "off the directory the repository's workspace names"
         } else if info.local {
             "in the app's data folder, outside your clones"

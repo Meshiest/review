@@ -3,27 +3,34 @@
 //! program uses reach it, the theme follows, a restored layout holds a
 //! placeholder, and "Open on machine" makes the worktree first, then starts
 //! Claude without the pull request's agent config unless the user trusts it,
-//! and Cancel stops it while a step runs.
+//! and Cancel stops it while a step runs. Its picker lists the workspaces
+//! before the machines, as "Review with agent"'s menu does; one opens a
+//! shell in a worktree there, and the repository's default opens on a plain
+//! click.
 //!
 //! The programs started here are local `cmd` sessions (`sh` off Windows);
 //! nothing connects to another machine (a fixtures run lists invented ones).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use app::agent::{ConfigCheck, SAFE_CLAUDE_FLAGS};
+use app::appearance;
 use app::checklist::StepState;
+use app::config::{Config, repo_pattern};
 use app::machines::{self, Machine, MachineEntry};
-use app::model::ForgeKind;
+use app::model::{ForgeKind, PrKey};
 use app::panels::PanelKind;
 use app::session::{ForgeState, ForgeStatus, OpenMode};
 use app::terminal_panel::{RunState, TerminalPanel};
 use app::terminals::{TerminalSpec, Terminals, Where, WorktreeState};
+use app::workspaces::{self, SaveState, Workspaces};
 use app::worktrees::Step;
 use gpui::{Entity, SharedString, TestAppContext};
 use gpui_kit::component::dock::{DockPlacement, PanelId};
 use term::ExitState;
 
-use crate::agent_review::stuck_job;
+use crate::agent_review::{default_of, install_two_workspaces, stuck_job};
 use crate::harness::{Options, Scratch, ShellWindow, StartLayout, open_shell};
 
 fn terminals(shell: &mut ShellWindow) -> Entity<Terminals> {
@@ -397,6 +404,207 @@ fn cancel_stops_open_on_machine_and_starts_nothing(cx: &mut TestAppContext) {
             .update(|_, cx| panel.read(cx).spec().cwd.clone())
             .is_some_and(|cwd| cwd.ends_with("pr-41"))
     );
+    close_terminals(&mut shell);
+}
+
+/// Opens 41's conversation with "Review with agent"'s two workspaces for
+/// its repository and one for another, worktree folders under `scratch`.
+fn open_with_workspaces(
+    shell: &mut ShellWindow,
+    scratch: &Scratch,
+) -> (PrKey, Entity<Terminals>, PathBuf) {
+    shell.show(41, PanelKind::Conversation, OpenMode::Permanent);
+    let key = shell.key(41);
+    let terminals = terminals(shell);
+    let root = scratch.join("worktrees");
+    shell.update(|_, cx| terminals.update(cx, |t, _| t.set_fixture_root(root.clone())));
+    let file = install_two_workspaces(shell, &key, scratch);
+    shell.settle();
+    (key, terminals, file)
+}
+
+/// The launch's shell once it runs: nothing but a shell, in the worktree.
+fn opened_shell(shell: &mut ShellWindow, terminals: &Entity<Terminals>, key: &PrKey) -> String {
+    shell.settle_until("the worktree", |cx| {
+        matches!(
+            terminals.read(cx).worktree(key),
+            Some(WorktreeState::Ready(_))
+        )
+    });
+    shell.advance(Duration::from_millis(50));
+    assert!(!shell.drawn("agent-config-dialog"), "a shell asks nothing");
+    let panels = programs(shell);
+    assert_eq!(panels.len(), 1, "its tab runs it");
+    let spec = shell.update(|_, cx| panels[0].1.read(cx).spec().clone());
+    assert_eq!(spec.command, None, "only a shell");
+    let cwd = spec.cwd.expect("in the worktree");
+    assert!(cwd.ends_with("pr-41"), "{cwd}");
+    cwd
+}
+
+#[gpui::test]
+fn open_on_lists_the_workspaces_then_the_machines_and_remembers_the_pick(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("open-on-workspaces");
+    let mut shell = open_shell(cx, Options::default());
+    let (key, terminals, file) = open_with_workspaces(&mut shell, &scratch);
+
+    // Two list the repository and neither is its default: the button asks.
+    shell.click_element(SharedString::from("open-on-machine"));
+    assert!(shell.update(|_, cx| terminals.read(cx).is_picking()));
+    let offers: Vec<(String, bool, bool)> = shell.update(|_, cx| {
+        terminals
+            .read(cx)
+            .listed_workspaces()
+            .iter()
+            .map(|offer| (offer.entry.name.clone(), offer.listed, offer.used))
+            .collect()
+    });
+    assert_eq!(
+        offers,
+        [
+            ("here".to_owned(), true, false),
+            ("buildbox".to_owned(), true, false),
+            ("elsewhere".to_owned(), false, false),
+        ]
+    );
+    let order = [
+        "picker-label-workspaces",
+        "picker-workspace-0",
+        "picker-workspace-1",
+        "picker-label-others",
+        "picker-workspace-2",
+        "picker-label-machines",
+        "machine-row-0",
+        "machine-row-1",
+    ];
+    let tops: Vec<f32> = order
+        .iter()
+        .map(|selector| f32::from(shell.bounds_of(selector).origin.y))
+        .collect();
+    assert!(tops.is_sorted(), "{order:?} at {tops:?}");
+
+    // Picking the one for another repository lists the repository in it,
+    // saved in the config, makes it the default, and opens a shell in a
+    // worktree there.
+    shell.click("picker-workspace-2");
+    assert!(!shell.update(|_, cx| terminals.read(cx).is_picking()));
+    assert_eq!(default_of(&mut shell, &key).as_deref(), Some("elsewhere"));
+    let workspaces = shell.update(|_, cx| Workspaces::global(cx).expect("installed"));
+    shell.settle_until("the save", |cx| {
+        *workspaces.read(cx).state() == SaveState::Saved
+    });
+    let text = std::fs::read_to_string(&file).expect("written");
+    let config = Config::parse(&text).expect("valid config");
+    let elsewhere = config
+        .workspaces
+        .iter()
+        .find(|entry| entry.name == "elsewhere")
+        .expect("saved");
+    assert_eq!(
+        elsewhere.repos,
+        ["someone/else".to_owned(), repo_pattern(&key.repo)]
+    );
+    opened_shell(&mut shell, &terminals, &key);
+    close_terminals(&mut shell);
+
+    // Now the button opens there, and its chevron opens the picker with
+    // the default checked, among those that list the repository now.
+    assert!(shell.drawn("open-on-machine-menu"));
+    shell.click("open-on-machine-menu");
+    assert!(shell.update(|_, cx| terminals.read(cx).is_picking()));
+    let offers: Vec<(bool, bool)> = shell.update(|_, cx| {
+        terminals
+            .read(cx)
+            .listed_workspaces()
+            .iter()
+            .map(|offer| (offer.listed, offer.used))
+            .collect()
+    });
+    assert_eq!(offers, [(true, false), (true, false), (true, true)]);
+    assert!(!shell.drawn("picker-label-others"));
+    shell.keys("escape");
+}
+
+#[gpui::test]
+fn a_plain_click_opens_in_the_default_and_a_machine_still_works(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("open-on-default");
+    let mut shell = open_shell(cx, Options::default());
+    let (key, terminals, _) = open_with_workspaces(&mut shell, &scratch);
+    shell.update(|_, cx| {
+        appearance::update(cx, |settings| {
+            workspaces::set_default(&mut settings.workspaces.defaults, &key.repo, "here".into());
+        });
+    });
+    shell.settle();
+
+    shell.click_element(SharedString::from("open-on-machine"));
+    assert!(
+        !shell.update(|_, cx| terminals.read(cx).is_picking()),
+        "no picker"
+    );
+    opened_shell(&mut shell, &terminals, &key);
+    close_terminals(&mut shell);
+
+    // A machine from the chevron's picker: its worktree in the repository
+    // the app owns, as before. The invented one is never connected to.
+    shell.click("open-on-machine-menu");
+    shell.click("machine-row-2");
+    let state = shell.update(|_, cx| terminals.read(cx).worktree(&key).cloned());
+    assert!(
+        matches!(&state, Some(WorktreeState::Failed { machine, error })
+            if machine == "mac-mini" && error.contains("invented")),
+        "{state:?}"
+    );
+    assert_eq!(default_of(&mut shell, &key).as_deref(), Some("here"));
+}
+
+/// Cancel in a workspace's launch tab, as for a machine: nothing starts,
+/// and Retry opens the shell in the same tab.
+#[gpui::test]
+fn cancel_stops_open_on_in_a_workspace(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("open-on-workspace-cancel");
+    let mut shell = open_shell(cx, Options::default());
+    let (key, terminals, _) = open_with_workspaces(&mut shell, &scratch);
+    let (alive, dropped) = std::sync::mpsc::channel();
+    shell.update(|_, cx| terminals.update(cx, |t, _| t.queue_job(stuck_job(alive))));
+
+    shell.click_element(SharedString::from("open-on-machine"));
+    shell.click("picker-workspace-0");
+    let panel = terminal_panels(&mut shell)[0].1.clone();
+    shell.settle_until("the fetch", |cx| {
+        panel
+            .read(cx)
+            .checklist()
+            .is_some_and(|list| list.steps()[0] == (Step::Fetch, StepState::Running))
+    });
+    shell.click_element(SharedString::from("launch-cancel"));
+    shell.settle_until("the job to be dropped", |_| {
+        matches!(
+            dropped.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        )
+    });
+    shell.settle_until("the cancel to end", |cx| {
+        panel
+            .read(cx)
+            .checklist()
+            .is_some_and(|list| !list.canceling())
+    });
+    let failed = shell.update(|_, cx| {
+        panel
+            .read(cx)
+            .checklist()
+            .and_then(|list| list.error().map(str::to_owned))
+    });
+    assert!(
+        failed.is_some_and(|error| error.contains("You canceled")),
+        "the tab says so"
+    );
+    assert!(programs(&mut shell).is_empty(), "nothing started");
+
+    shell.click_element("launch-retry");
+    opened_shell(&mut shell, &terminals, &key);
+    assert_eq!(terminal_panels(&mut shell).len(), 1, "the same tab");
     close_terminals(&mut shell);
 }
 

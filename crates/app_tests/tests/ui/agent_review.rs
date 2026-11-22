@@ -454,7 +454,11 @@ fn a_tool_call_adds_a_draft_from_claude_that_the_menu_lists(cx: &mut TestAppCont
 
 /// Workspaces for `key`'s repository on this PC and on the fixtures'
 /// `buildbox`, and one for another repository, saved to `scratch`'s config.
-fn install_two_workspaces(shell: &mut ShellWindow, key: &PrKey, scratch: &Scratch) -> PathBuf {
+pub(crate) fn install_two_workspaces(
+    shell: &mut ShellWindow,
+    key: &PrKey,
+    scratch: &Scratch,
+) -> PathBuf {
     let local = WorkspaceEntry {
         name: "here".into(),
         repos: vec![format!("{}/{}", key.repo.host, key.repo.path())],
@@ -496,7 +500,7 @@ fn launch_steps(shell: &mut ShellWindow, panel: &Entity<TerminalPanel>) -> Vec<(
 }
 
 /// The workspace the settings make `key`'s repository's default.
-fn default_of(shell: &mut ShellWindow, key: &PrKey) -> Option<String> {
+pub(crate) fn default_of(shell: &mut ShellWindow, key: &PrKey) -> Option<String> {
     shell.update(|_, cx| {
         let settings = &cx.global::<Appearance>().settings.workspaces;
         app::workspaces::default_for(settings, &key.repo).map(str::to_owned)

@@ -110,7 +110,9 @@ template is `render` in [crates/app/src/config.rs](crates/app/src/config.rs).
   machine, the repository's directory there, an optional working directory,
   the command, the first prompt, and `allow_commands` (off by default). The
   settings page edits these. Picking a workspace in the button's menu for a
-  repository it does not list adds that repository to it. An older
+  repository it does not list adds that repository to it. "Open on
+  machine" offers the same workspaces before the machines, and opens a
+  shell in the pull request's worktree there. An older
   `repo = "owner/name"` (with `host`) still loads, named after the
   repository; the next save writes `name` and `repos` in its place.
 
@@ -125,8 +127,8 @@ template is `render` in [crates/app/src/config.rs](crates/app/src/config.rs).
 
 `settings.toml` beside it holds the theme, fonts, notification switches,
 inbox options and, under `[workspaces.defaults]`, the workspace last picked
-for each repository, which "Review with agent" starts in; it is written by
-the app and the settings panel (`Ctrl+,`). Theme files
+for each repository, which "Review with agent" and "Open on" start in; it
+is written by the app and the settings panel (`Ctrl+,`). Theme files
 go in `themes/` beside it. The cache and app-owned repositories live in
 `review/` under the platform's local data directory unless `data_dir` says
 otherwise.

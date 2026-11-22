@@ -37,6 +37,17 @@ pub struct Stored {
     pub entry: WorkspaceEntry,
 }
 
+/// A workspace offered for a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub id: WorkspaceId,
+    pub entry: WorkspaceEntry,
+    /// It lists the repository; picking one that does not adds it.
+    pub listed: bool,
+    /// A launch on the repository uses it.
+    pub used: bool,
+}
+
 /// Where the last write stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SaveState {
@@ -253,22 +264,25 @@ impl Workspaces {
         &self.storage
     }
 
-    /// The saved workspaces that list `repo`.
+    /// The saved workspaces `repo`'s menus and pickers offer: those that
+    /// list it, then the others, the one a launch uses marked.
     #[must_use]
-    pub fn matching(&self, repo: &RepoRef) -> Vec<&Stored> {
-        self.saved
+    pub fn offers(&self, repo: &RepoRef, cx: &App) -> Vec<Offer> {
+        let used = self.for_repo(repo, cx).map(|stored| stored.id);
+        let (listed, others): (Vec<&Stored>, Vec<&Stored>) = self
+            .saved
             .iter()
-            .filter(|stored| stored.entry.is_for(repo))
-            .collect()
-    }
-
-    /// The saved workspaces that do not list `repo`, which its menu offers
-    /// too.
-    #[must_use]
-    pub fn others(&self, repo: &RepoRef) -> Vec<&Stored> {
-        self.saved
-            .iter()
-            .filter(|stored| !stored.entry.is_for(repo))
+            .partition(|stored| stored.entry.is_for(repo));
+        let listed = listed.into_iter().map(|stored| (stored, true));
+        let others = others.into_iter().map(|stored| (stored, false));
+        listed
+            .chain(others)
+            .map(|(stored, listed)| Offer {
+                id: stored.id,
+                entry: stored.entry.clone(),
+                listed,
+                used: used == Some(stored.id),
+            })
             .collect()
     }
 
@@ -493,6 +507,16 @@ fn find_id(stored: &[Stored], id: WorkspaceId) -> Option<&WorkspaceEntry> {
         .iter()
         .find(|stored| stored.id == id)
         .map(|stored| &stored.entry)
+}
+
+/// Workspace `id` picked for `repo` in a menu or picker: it becomes the
+/// repository's default, listing it when it did not ([`Workspaces::prefer`]).
+/// Returns it as saved, to start in.
+pub fn choose(repo: &RepoRef, id: WorkspaceId, cx: &mut App) -> Option<WorkspaceEntry> {
+    let workspaces = Workspaces::global(cx)?;
+    let entry = workspaces.read(cx).saved_entry(id).cloned()?;
+    workspaces.update(cx, |workspaces, cx| workspaces.prefer(repo, id, cx));
+    Some(entry)
 }
 
 /// The settings' per-repository defaults, empty without settings.
