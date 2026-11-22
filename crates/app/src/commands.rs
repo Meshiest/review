@@ -5,6 +5,7 @@
 
 use gpui::Action;
 
+use crate::activity_bar::{ShowMerges, ShowRemotes};
 use crate::composer::{SubmitNow, SubmitPrimary};
 use crate::diff_panel::{
     NextFile, NextHunk, NextInStack, NextThread, OpenRangeComposer, PrevFile, PrevHunk,
@@ -348,6 +349,20 @@ pub const COMMANDS: &[Command] = &[
         "show or hide the sidebar",
         "Show or hide the sidebar",
         boxed::<ToggleSidebar>,
+    ),
+    command(
+        Window,
+        "Ctrl+Shift+M",
+        "the sidebar shows the inbox and the pull request; again hides it",
+        "Show Merges in the sidebar",
+        boxed::<ShowMerges>,
+    ),
+    command(
+        Window,
+        "Ctrl+Shift+R",
+        "the sidebar shows the workspaces and machines; again hides it",
+        "Show Remotes in the sidebar",
+        boxed::<ShowRemotes>,
     ),
     command(
         Window,

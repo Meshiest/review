@@ -4,7 +4,7 @@
 //! sidebar leaves none behind, and each one stays inside the clip of the
 //! row that drew it.
 
-use app::sidebar_panels::{Section, SectionPanel};
+use app::sidebar_panels::{Section, SectionPanel, View};
 use app::ui::spinner::DockSpinners;
 use gpui::{Bounds, Entity, Pixels, TestAppContext};
 
@@ -153,7 +153,7 @@ fn a_hidden_sidebar_leaves_no_spinner(cx: &mut TestAppContext) {
     assert!(!spinning(&mut shell, Section::Stack).is_empty());
     shell.keys("ctrl-b");
     two_frames(&mut shell);
-    for section in Section::ALL {
+    for &section in View::Merges.sections() {
         assert_eq!(
             spinning(&mut shell, section),
             [],

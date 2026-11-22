@@ -11,7 +11,7 @@ use std::time::Duration;
 use app::layout;
 use app::panels::{DIFF, PanelKind, tab_selector};
 use app::session::OpenMode;
-use app::sidebar_panels::{Section, SectionPanel};
+use app::sidebar_panels::{Section, SectionPanel, View};
 use app::tab_menu;
 use gpui::{
     Axis, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
@@ -126,7 +126,8 @@ fn files_drags_into_the_main_area_and_back_and_the_layout_keeps_it(
         Some(DockPlacement::Center),
         "restored where it was"
     );
-    let all: Vec<PanelId> = Section::ALL
+    let all: Vec<PanelId> = View::Merges
+        .sections()
         .iter()
         .map(|&section| restored.section(section))
         .collect();
@@ -226,7 +227,7 @@ fn an_older_layout_with_a_separate_sidebar_still_loads(cx: &mut TestAppContext) 
         [41],
         "its tab opened its pull request"
     );
-    for section in Section::ALL {
+    for &section in View::Merges.sections() {
         let id = shell.section(section);
         assert_eq!(
             region_of(&mut shell, id),

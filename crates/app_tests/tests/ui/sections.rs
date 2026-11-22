@@ -370,8 +370,10 @@ fn a_tab_click_only_selects_and_the_fold_button_leads_the_tabs(cx: &mut TestAppC
         shell.bounds_of("section-title-Files"),
         shell.bounds_of("section-title-Threads"),
     );
+    // The sidebar starts right of the activity bar.
+    let edge = shell.bounds_of("activity-merges").right();
     assert!(
-        button.left() < px(12.0) && button.right() <= threads.left(),
+        button.left() < edge + px(12.0) && button.right() <= threads.left(),
         "{button:?} before {files:?} and {threads:?}"
     );
     assert!(button.top() < files.bottom() && files.top() < button.bottom());

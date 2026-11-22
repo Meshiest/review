@@ -5,14 +5,17 @@
 //! request it shows, so a restored layout opens them again. The sidebar's
 //! sections are the dock's left region, saved in the same file; a layout from
 //! before that keeps them in `sidebar.json` beside it, which is read once
-//! into the left region.
+//! into the left region. The sidebar's other view (the activity bar shows
+//! one at a time) keeps its layout in `views.json` beside it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui::{Pixels, px};
 use gpui_kit::component::dock::{DockAreaState, DockPlacement, DockState, PanelInfo, PanelState};
+use serde::{Deserialize, Serialize};
 
 /// Bump when a panel's persisted shape changes; an older file is then ignored.
 pub const VERSION: usize = 2;
@@ -145,13 +148,61 @@ pub fn write(state: &DockAreaState) -> io::Result<()> {
 
 /// Writes through a temp file and a rename, so a crash cannot leave half a file.
 pub fn write_to(path: &Path, state: &DockAreaState) -> io::Result<()> {
+    write_json(path, state)
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_string_pretty(state).map_err(io::Error::other)?;
+    let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json)?;
     fs::rename(&tmp, path)
+}
+
+/// The sidebar's layouts for the views the activity bar does not show now,
+/// by view name. The one shown is the dock's left region.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SavedViews {
+    version: usize,
+    views: BTreeMap<String, PanelState>,
+}
+
+/// Where the views not shown keep their sidebar layouts, beside the main
+/// layout at `main`.
+#[must_use]
+pub fn views_path(main: &Path) -> PathBuf {
+    main.with_file_name("views.json")
+}
+
+/// The sidebar layouts [`write_views_to`] saved beside the layout at `main`,
+/// by view name: none when the file is missing, unreadable or of another
+/// version.
+#[must_use]
+pub fn load_views_from(main: &Path) -> BTreeMap<String, PanelState> {
+    let Some(saved) = fs::read_to_string(views_path(main))
+        .ok()
+        .and_then(|text| serde_json::from_str::<SavedViews>(&text).ok())
+        .filter(|saved| saved.version == VERSION)
+    else {
+        return BTreeMap::new();
+    };
+    saved
+        .views
+        .into_iter()
+        .filter_map(|(name, mut state)| (!prune(&mut state)).then_some((name, state)))
+        .collect()
+}
+
+/// Saves the sidebar layouts of the views not shown beside the layout at
+/// `main`.
+pub fn write_views_to(main: &Path, views: BTreeMap<String, PanelState>) -> io::Result<()> {
+    let saved = SavedViews {
+        version: VERSION,
+        views,
+    };
+    write_json(&views_path(main), &saved)
 }
 
 /// `--layout` names: a fresh, empty layout that the run neither reads from

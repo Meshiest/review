@@ -1,8 +1,10 @@
-//! The window: title bar, the dock and the status bar. The dock's left
-//! region is the sidebar (the inbox and the focused pull request's
-//! sections), its center the pull requests' tabs; a tab moves between them
-//! like between any two groups.
+//! The window: title bar, the activity bar, the dock and the status bar.
+//! The dock's left region is the sidebar (the view the activity bar picks:
+//! the inbox and the focused pull request's sections, or the workspaces and
+//! the machines), its center the pull requests' tabs; a tab moves between
+//! them like between any two groups.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -17,8 +19,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon, Placement,
     dock::{
-        DockArea, DockAreaState, DockEvent, DockPlacement, InsertTarget, NodeId, PaneRef, PaneTree,
-        PanelId, ToggleZoom,
+        DockArea, DockAreaState, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId,
+        PaneRef, PaneTree, PanelId, PanelState, ToggleZoom,
     },
     h_flex, v_flex,
 };
@@ -26,6 +28,7 @@ use gpui_kit::component::{
 use diff_view::FrameClock;
 use store::DraftAnchor;
 
+use crate::activity_bar::{self, ShowMerges, ShowRemotes};
 use crate::appearance;
 use crate::commands::{self, Group};
 use crate::layout;
@@ -36,7 +39,7 @@ use crate::panels::{ConversationPanel, DiffPanel, LogPanel, PanelKind};
 use crate::session::{ForgeState, OpenMode, Session, SessionEvent, ShowPanel, draft_panel};
 use crate::settings_panel::SettingsPanel;
 use crate::sidebar::{Sidebar, SidebarEvent};
-use crate::sidebar_panels;
+use crate::sidebar_panels::{self, SectionPanel, View};
 use crate::subscriptions::Subscriptions;
 use crate::tab_menu::{self, TabAction, tab_handle};
 use crate::terminal_panel::TerminalPanel;
@@ -113,6 +116,10 @@ pub struct Shell {
     sidebar_restored: bool,
     /// The sidebar's arrangement when the sections last heard of it.
     sidebar_tree: Option<PaneTree>,
+    /// The view the sidebar shows, as the activity bar picked it.
+    view: View,
+    /// The sidebar layouts of the views it does not show now.
+    parked: HashMap<View, Parked>,
     persist: bool,
     /// Where a persisted layout is saved; `None` is the user's data directory.
     layout_file: Option<PathBuf>,
@@ -136,6 +143,14 @@ pub struct Shell {
     /// The shell's own focus, taken when nothing else has it (every tab
     /// closed), so the window's keys still reach the shell's bindings.
     focus: FocusHandle,
+}
+
+/// A sidebar view put aside for another: its layout as the dock saved it,
+/// and its sections, which come back as they were. A layout read from the
+/// disk has no sections yet; they are built from what it saved.
+struct Parked {
+    state: PanelState,
+    live: Vec<Entity<SectionPanel>>,
 }
 
 /// The open `?` overlay: its focus, and where focus goes back on close.
@@ -216,13 +231,15 @@ impl Shell {
         }
         let me = cx.weak_entity();
         cx.set_global(ShellHandle(me));
-        let sidebar_restored =
-            sidebar_panels::section_panel(dock.read(cx), sidebar_panels::Section::Inbox, cx)
-                .is_some();
-        sidebar_panels::install(&dock, window, cx);
+        // The view the layout's sidebar holds sections of.
+        let view = sidebar_panels::shown_view(dock.read(cx), cx);
+        let sidebar_restored = !sidebar_panels::sidebar_sections(dock.read(cx)).is_empty();
+        sidebar_panels::install(&dock, view, window, cx);
         sidebar_panels::sync_placements(&dock, cx);
         let sidebar = Sidebar::global(cx);
-        window.focus(&sidebar.focus_handle(cx), cx);
+        if view == View::Merges {
+            window.focus(&sidebar.focus_handle(cx), cx);
+        }
         cx.subscribe_in(
             &dock,
             window,
@@ -260,6 +277,8 @@ impl Shell {
             dock,
             sidebar_restored,
             sidebar_tree,
+            view,
+            parked: HashMap::new(),
             persist,
             layout_file: None,
             save_task: None,
@@ -539,7 +558,7 @@ impl Shell {
         // The dock hands focus to a neighboring tab; with none left, the
         // sidebar takes it so the keys keep working.
         if window.focused(cx).is_none() || focus.contains_focused(window, cx) {
-            window.focus(&self.sidebar.focus_handle(cx), cx);
+            window.focus(&self.sidebar_focus(cx), cx);
         }
         cx.notify();
     }
@@ -1186,10 +1205,135 @@ impl Shell {
 
     /// With `persist`, saves the layout to `path` instead of the user's data
     /// directory, so a test or a scripted run never touches the user's file.
+    /// The views the sidebar does not show take the layouts saved beside it.
     #[must_use]
     pub fn with_layout_file(mut self, path: PathBuf) -> Self {
+        self.parked = layout::load_views_from(&path)
+            .into_iter()
+            .filter_map(|(name, state)| Some((View::from_name(&name)?, state)))
+            .filter(|(view, _)| *view != self.view)
+            .map(|(view, state)| {
+                let parked = Parked {
+                    state,
+                    live: Vec::new(),
+                };
+                (view, parked)
+            })
+            .collect();
         self.layout_file = Some(path);
         self
+    }
+
+    /// What the views not shown save, by name.
+    fn parked_states(&self) -> BTreeMap<String, PanelState> {
+        self.parked
+            .iter()
+            .map(|(view, parked)| (view.name().to_owned(), parked.state.clone()))
+            .collect()
+    }
+
+    /// The view the sidebar shows.
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Shows `view`'s sections in the sidebar, which opens if it was
+    /// hidden; the view the sidebar shows already hides or shows it, as
+    /// Ctrl+B does. The view it leaves keeps its layout for its return.
+    pub fn show_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        if view == self.view {
+            self.toggle_sidebar(&ToggleSidebar, window, cx);
+            return;
+        }
+        let had_focus = self.sidebar_has_focus(window, cx);
+        self.park_sidebar(window, cx);
+        let layout = self.view_layout(view, window, cx);
+        self.view = view;
+        self.dock.update(cx, |dock, cx| {
+            dock.set_dock(DockPlacement::Left, layout, window, cx);
+            if !dock.is_dock_open(DockPlacement::Left) {
+                dock.toggle_dock(DockPlacement::Left, window, cx);
+            }
+        });
+        // A section newer than the layout it left joins it.
+        sidebar_panels::install(&self.dock, view, window, cx);
+        sidebar_panels::sync_placements(&self.dock, cx);
+        if had_focus || window.focused(cx).is_none() {
+            window.focus(&self.sidebar_focus(cx), cx);
+        }
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Puts the sidebar's layout aside for the view it shows. A tab that is
+    /// no section (one moved into the sidebar) goes to the main area first,
+    /// where it stays open.
+    fn park_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let strays: Vec<PanelId> = {
+            let dock = self.dock.read(cx);
+            dock.layout(DockPlacement::Left)
+                .map(|tree| {
+                    tree.panels()
+                        .filter(|id| {
+                            dock.panel(*id).is_some_and(|panel| {
+                                panel.view().downcast::<SectionPanel>().is_err()
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for id in strays {
+            self.move_to_other_area(id, window, cx);
+        }
+        let dock = self.dock.read(cx);
+        let Some(state) = dock.dump(cx).left_dock.map(|left| left.panel().clone()) else {
+            return;
+        };
+        let live = sidebar_panels::sidebar_sections(dock);
+        self.parked.insert(self.view, Parked { state, live });
+    }
+
+    /// `view`'s sidebar layout: the one it left, or its default column of
+    /// the sections the dock does not hold elsewhere.
+    fn view_layout(
+        &mut self,
+        view: View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DockLayout {
+        let restored = self.parked.remove(&view).and_then(|parked| {
+            sidebar_panels::layout_from_state(&parked.state, &parked.live, &self.dock, window, cx)
+        });
+        restored.unwrap_or_else(|| {
+            let missing: Vec<_> = view
+                .sections()
+                .iter()
+                .copied()
+                .filter(|section| {
+                    sidebar_panels::section_panel(self.dock.read(cx), *section, cx).is_none()
+                })
+                .collect();
+            sidebar_panels::default_layout(&missing, window, cx)
+        })
+    }
+
+    /// Whether keyboard focus is in the sidebar.
+    fn sidebar_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focused_panel(window, cx)
+            .and_then(|panel| tab_menu::place_of(self.dock.read(cx), panel))
+            .is_some_and(|place| place.region == DockPlacement::Left)
+    }
+
+    /// What takes the keys when the sidebar does: the inbox in Merges, the
+    /// first section in Remotes.
+    fn sidebar_focus(&self, cx: &App) -> FocusHandle {
+        match self.view {
+            View::Merges => self.sidebar.focus_handle(cx),
+            View::Remotes => sidebar_panels::sidebar_sections(self.dock.read(cx))
+                .first()
+                .map_or_else(|| self.focus.clone(), |panel| panel.focus_handle(cx)),
+        }
     }
 
     /// The dock: the sidebar's sections in its left region, the tabs in its
@@ -1217,7 +1361,7 @@ impl Shell {
         if let Err(error) = loaded {
             eprintln!("could not restore the sidebar: {error}");
         }
-        sidebar_panels::install(&self.dock, window, cx);
+        sidebar_panels::install(&self.dock, self.view, window, cx);
         sidebar_panels::sync_placements(&self.dock, cx);
         self.sidebar_restored = true;
     }
@@ -1249,19 +1393,22 @@ impl Shell {
         if !self.persist {
             return;
         }
-        let file = self.layout_file.clone();
+        let file = self.layout_file.clone().or_else(layout::layout_path);
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
-            let Ok(state) = this.update(cx, |this, cx| this.dock.read(cx).dump(cx)) else {
+            let Ok((state, views)) = this.update(cx, |this, cx| {
+                (this.dock.read(cx).dump(cx), this.parked_states())
+            }) else {
                 return;
             };
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    match file {
-                        Some(path) => layout::write_to(&path, &state),
-                        None => layout::write(&state),
-                    }
+                    let path = file.ok_or_else(|| {
+                        std::io::Error::other("no data directory on this platform")
+                    })?;
+                    layout::write_to(&path, &state)?;
+                    layout::write_views_to(&path, views)
                 })
                 .await;
             if let Err(error) = result {
@@ -1320,16 +1467,13 @@ impl Shell {
         if !has_sections {
             return;
         }
-        let had_focus = self
-            .focused_panel(window, cx)
-            .and_then(|panel| tab_menu::place_of(self.dock.read(cx), panel))
-            .is_some_and(|place| place.region == DockPlacement::Left);
+        let had_focus = self.sidebar_has_focus(window, cx);
         let open = self.dock.update(cx, |dock, cx| {
             dock.toggle_dock(DockPlacement::Left, window, cx);
             dock.is_dock_open(DockPlacement::Left)
         });
         if open {
-            window.focus(&self.sidebar.focus_handle(cx), cx);
+            window.focus(&self.sidebar_focus(cx), cx);
         } else if had_focus {
             // The keys go on working: focus moves to the tab shown last, or
             // the dock.
@@ -1354,19 +1498,11 @@ impl Shell {
     }
 
     fn app_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = ui::icon_button(
-            cx,
-            "open-settings",
-            IconName::Settings,
-            cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)),
-        );
         h_flex()
             .size_full()
             .items_center()
-            .justify_between()
             .pr(px(12.0))
             .child(ui::wordmark(cx, "review"))
-            .child(settings)
     }
 
     fn empty_main(&self, cx: &App) -> impl IntoElement {
@@ -1673,6 +1809,11 @@ impl Render for Shell {
             .size_full()
             .child(self.dock.clone())
             .children(empty);
+        let bar = activity_bar::Bar {
+            view: self.view,
+            awaiting: self.session.read(cx).awaiting_review(),
+        }
+        .render(cx);
 
         let mut context = KeyContext::default();
         context.add(KEY_CONTEXT);
@@ -1689,6 +1830,12 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_key_help))
             .on_action(cx.listener(Self::close_key_help))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|this, _: &ShowMerges, window, cx| {
+                this.show_view(View::Merges, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowRemotes, window, cx| {
+                this.show_view(View::Remotes, window, cx);
+            }))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.step_tab(-1, window, cx)))
@@ -1722,7 +1869,14 @@ impl Render for Shell {
             .text_size(t.fonts.interface.size_px())
             .line_height(t.fonts.interface.line_height_px())
             .child(ui::title_bar(cx).child(self.app_title(cx)))
-            .child(div().flex_1().min_h_0().w_full().child(main))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(bar)
+                    .child(div().flex_1().min_w_0().h_full().child(main)),
+            )
             .child(self.status_bar(cx))
             .children(spinners.iter().map(SpinnerSlots::layer))
             .children(self.activity_overlay(cx))

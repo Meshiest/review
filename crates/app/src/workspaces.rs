@@ -110,9 +110,19 @@ pub fn storage(fixtures: bool, settings: Option<&Path>) -> Storage {
 /// # Errors
 /// If the file cannot be read or parsed.
 pub fn read_file(path: &Path) -> Result<Vec<WorkspaceEntry>, config::ConfigError> {
+    read_config(path).map(|config| config.workspaces)
+}
+
+/// The config at `path`, empty when it does not exist.
+///
+/// # Errors
+/// If the file cannot be read or parsed.
+pub fn read_config(path: &Path) -> Result<config::Config, config::ConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(config::Config::default());
+        }
         Err(source) => {
             return Err(config::ConfigError::Io {
                 path: path.to_owned(),
@@ -120,12 +130,10 @@ pub fn read_file(path: &Path) -> Result<Vec<WorkspaceEntry>, config::ConfigError
             });
         }
     };
-    config::Config::parse(&text)
-        .map(|config| config.workspaces)
-        .map_err(|source| config::ConfigError::Parse {
-            path: path.to_owned(),
-            source: Box::new(source),
-        })
+    config::Config::parse(&text).map_err(|source| config::ConfigError::Parse {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })
 }
 
 impl Workspaces {
@@ -326,6 +334,19 @@ impl Workspaces {
             }
         }
         self.write(cx);
+    }
+
+    /// Makes workspace `id` the one its repository uses, as its menu under
+    /// "Review with agent" does: on its forge, or on any when it names none.
+    pub fn prefer_id(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        let Some(entry) = find_id(&self.wanted, id) else {
+            return;
+        };
+        let Some((owner, name)) = entry.repo.trim_matches('/').rsplit_once('/') else {
+            return;
+        };
+        let repo = RepoRef::new(entry.host.as_deref().unwrap_or_default(), owner, name);
+        self.prefer(&repo, id, cx);
     }
 
     /// Writes `wanted` to the file in the background; a change made while

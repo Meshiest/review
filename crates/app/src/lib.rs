@@ -4,6 +4,7 @@
 //! The binary in `main.rs` and the benchmarks in `examples/` share this
 //! library, so a benchmark measures the same shell the user runs.
 
+pub mod activity_bar;
 pub mod agent;
 pub mod appearance;
 pub mod assets;
@@ -41,6 +42,7 @@ pub mod panels;
 pub mod people;
 pub mod pr_header;
 pub mod references;
+pub mod remotes;
 pub mod review_bar;
 pub mod scenario;
 pub mod services;
@@ -262,6 +264,16 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", OpenBeside, sidebar),
         KeyBinding::new("ctrl-b", ToggleSidebar, Some(SHELL_KEYS)),
         KeyBinding::new("ctrl-,", OpenSettings, Some(shell::KEY_CONTEXT)),
+        KeyBinding::new(
+            "ctrl-shift-m",
+            activity_bar::ShowMerges,
+            Some(shell::KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "ctrl-shift-r",
+            activity_bar::ShowRemotes,
+            Some(shell::KEY_CONTEXT),
+        ),
         KeyBinding::new("ctrl-w", CloseTab, Some(SHELL_KEYS)),
         // Window-wide, terminals and text boxes included: no terminal program
         // or text field needs Ctrl+Tab.
@@ -338,9 +350,11 @@ pub fn init(cx: &mut App, setup: &Setup) {
     subscriptions::Subscriptions::install(session.clone(), cx);
     terminals::Terminals::install(setup.fixtures, cx);
     let storage = workspaces::storage(setup.fixtures, setup.settings_path.as_deref());
-    let workspaces = workspaces::Workspaces::install(storage, cx);
+    let workspaces = workspaces::Workspaces::install(storage.clone(), cx);
+    let remotes = remotes::Remotes::install(storage, cx);
     if setup.fixtures {
         workspaces.update(cx, workspaces::Workspaces::load_file_in_background);
+        remotes.update(cx, remotes::Remotes::load_file_in_background);
     }
     claude_review::AgentReview::install(setup.fixtures, cx);
     if setup.demo_composer {

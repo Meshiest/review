@@ -1,8 +1,8 @@
 //! A dock tab's own controls: a right-click menu (copy the pull request's
 //! reference, link, branch or title; close tabs; keep a preview; split the
 //! tab off or move it between the sidebar and the main area; open the pull
-//! request on its forge) and a middle click that closes the tab the way its
-//! close button does.
+//! request on its forge; list the SSH remotes section's hidden hosts again)
+//! and a middle click that closes the tab the way its close button does.
 //!
 //! Every panel the app docks is wrapped in a [`Tab`] by [`tab_handle`],
 //! which draws the panel's own title inside an element carrying both.
@@ -29,6 +29,7 @@ use crate::model::{PrKey, PullRequest};
 use crate::references;
 use crate::session::Session;
 use crate::shell::Shell;
+use crate::sidebar_panels::{Section, SectionPanel};
 use crate::untrusted::is_web_url;
 
 /// The horizontal padding of the skin's tab around the title, which the
@@ -193,13 +194,15 @@ pub enum TabAction {
     /// From the sidebar to the main area, or back.
     MoveToOtherArea,
     OpenOnForge,
+    /// The SSH remotes section's: lists every hidden host again.
+    ShowHiddenHosts,
 }
 
 /// One entry of a tab's menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuEntry {
     pub action: TabAction,
-    pub label: &'static str,
+    pub label: SharedString,
     pub enabled: bool,
 }
 
@@ -289,9 +292,9 @@ pub fn entries(panel: PanelId, cx: &App) -> Vec<Vec<MenuEntry>> {
     };
     let closable = |id: &PanelId| dock.panel(*id).is_some_and(|view| view.closable(cx));
     let at = place.panels.iter().position(|id| *id == panel).unwrap_or(0);
-    let entry = |action, label, enabled| MenuEntry {
+    let entry = |action, label: &'static str, enabled| MenuEntry {
         action,
-        label,
+        label: label.into(),
         enabled,
     };
     let pr = key_of(panel, cx);
@@ -341,6 +344,18 @@ pub fn entries(panel: PanelId, cx: &App) -> Vec<Vec<MenuEntry>> {
     ]);
     if pr.is_some() {
         groups.push(vec![entry(TabAction::OpenOnForge, "Open on forge", true)]);
+    }
+    let hosts = dock
+        .panel(panel)
+        .and_then(|view| view.view().downcast::<SectionPanel>().ok())
+        .is_some_and(|section| section.read(cx).section() == Section::Hosts);
+    if hosts {
+        let hidden = crate::remotes::hidden_count(cx);
+        groups.push(vec![MenuEntry {
+            action: TabAction::ShowHiddenHosts,
+            label: format!("Show hidden hosts ({hidden})").into(),
+            enabled: hidden > 0,
+        }]);
     }
     groups
 }
@@ -429,6 +444,7 @@ pub fn run(action: TabAction, panel: PanelId, window: &mut Window, cx: &mut App)
         TabAction::MoveToOtherArea => {
             shell.update(cx, |shell, cx| shell.move_to_other_area(panel, window, cx));
         }
+        TabAction::ShowHiddenHosts => crate::remotes::show_hidden_hosts(cx),
     }
 }
 

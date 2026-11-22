@@ -1316,6 +1316,27 @@ impl Session {
             .and_then(|forge| forge.account.as_ref())
     }
 
+    /// How many of the inbox's pull requests wait on the user's review: the
+    /// rows that read "review requested" or "re-review requested".
+    #[must_use]
+    pub fn awaiting_review(&self) -> usize {
+        use crate::model::RowReview;
+        use forge::model::ReviewStatus;
+
+        self.inbox
+            .prs
+            .iter()
+            .filter(|pr| {
+                matches!(
+                    pr.row_review(self.account(&pr.key.repo.host)),
+                    RowReview::Mine(
+                        ReviewStatus::ReviewRequested | ReviewStatus::ReReviewRequested
+                    )
+                )
+            })
+            .count()
+    }
+
     /// A write changed `key`'s threads: patches them in memory and in the
     /// cached snapshot, without reading it again.
     fn patch_threads(&mut self, key: &PrKey, change: &ThreadChange, cx: &mut Context<Self>) {

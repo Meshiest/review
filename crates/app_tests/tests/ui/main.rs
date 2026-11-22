@@ -5,6 +5,7 @@
 
 mod harness;
 
+mod activity_bar;
 mod agent_review;
 mod apply;
 mod back_forward;

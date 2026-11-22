@@ -1,17 +1,21 @@
-//! The sidebar's panels: Inbox, Stack, Threads, Files and Repos, one
-//! [`SectionPanel`] each, in the left region of the app's one dock. They
-//! start in one column, the inbox on top, the focused pull request's
-//! sections under it and Repos folded at the bottom; the user can drag any
-//! of them into a second column or into the main area beside the pull
-//! request's tabs and back, fold a tab group to its header while it is in the
-//! sidebar, and resize them. The layout saves all of it. Folding belongs to
-//! the tab group: every section of a group folds and unfolds together.
+//! The sidebar's panels: Inbox, Stack, Threads, Files and Repos (the Merges
+//! view), Workspaces and SSH remotes (the Remotes view), one
+//! [`SectionPanel`] each, in the left region of the app's one dock. The
+//! activity bar picks the view; the shell keeps the other view's layout
+//! aside. Merges starts in one column, the inbox on top, the focused pull
+//! request's sections under it and Repos folded at the bottom; the user can
+//! drag any of them into a second column or into the main area beside the
+//! pull request's tabs and back, fold a tab group to its header while it is
+//! in the sidebar, and resize them. The layout saves all of it. Folding
+//! belongs to the tab group: every section of a group folds and unfolds
+//! together.
 //!
 //! Each panel draws its content as a view of its own, from its cache, so a
 //! frame of the diff beside it does not build it again.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::{
@@ -26,9 +30,9 @@ use gpui_kit::component::{
     Icon, Placement, Sizable as _,
     button::{Button, ButtonVariants as _},
     dock::{
-        BasePanel, DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget, NodeId, PaneNode,
-        PaneRef, Panel, PanelEvent, PanelId, PanelInfo, PanelState, TabGroupContext,
-        register_panel,
+        BasePanel, BasePanelView, DockArea, DockEvent, DockLayout, DockPlacement, InsertTarget,
+        NodeId, PaneNode, PaneRef, Panel, PanelBuildContext, PanelEvent, PanelId, PanelInfo,
+        PanelRegistry, PanelState, TabGroupContext, register_panel,
     },
     h_flex,
     scroll::ScrollableElement as _,
@@ -50,6 +54,7 @@ use crate::ui::{self, TextExt as _};
 const INBOX_HEIGHT: f32 = 420.0;
 const STACK_HEIGHT: f32 = 100.0;
 const THREADS_HEIGHT: f32 = 100.0;
+const WORKSPACES_HEIGHT: f32 = 240.0;
 /// The least a folded section's slot keeps when its tab bar was not
 /// measured yet.
 const FOLDED_MIN: f32 = 24.0;
@@ -71,15 +76,21 @@ pub enum Section {
     Threads,
     Files,
     Repos,
+    /// The workspaces "Review with agent" runs in.
+    Workspaces,
+    /// This PC and the SSH config's hosts, with their terminals.
+    Hosts,
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Inbox,
         Self::Stack,
         Self::Threads,
         Self::Files,
         Self::Repos,
+        Self::Workspaces,
+        Self::Hosts,
     ];
 
     /// The name the layout saves it under, also its tab's title.
@@ -91,13 +102,24 @@ impl Section {
             Self::Threads => "Threads",
             Self::Files => "Files",
             Self::Repos => "Repos",
+            Self::Workspaces => "Workspaces",
+            Self::Hosts => "SSH remotes",
         }
     }
 
     /// Whether it shows the focused pull request.
     #[must_use]
     pub fn of_pr(self) -> bool {
-        !matches!(self, Self::Inbox | Self::Repos)
+        matches!(self, Self::Stack | Self::Threads | Self::Files)
+    }
+
+    /// The sidebar view it belongs to.
+    #[must_use]
+    pub fn view(self) -> View {
+        match self {
+            Self::Workspaces | Self::Hosts => View::Remotes,
+            _ => View::Merges,
+        }
     }
 
     /// Where it starts in the default column: its height (`None` takes what
@@ -109,6 +131,52 @@ impl Section {
             Self::Threads => (Some(THREADS_HEIGHT), false),
             Self::Files => (None, false),
             Self::Repos => (Some(FOLDED_MIN), true),
+            Self::Workspaces => (Some(WORKSPACES_HEIGHT), false),
+            Self::Hosts => (None, false),
+        }
+    }
+}
+
+/// What the sidebar shows, as the activity bar picks it: each view is a
+/// layout of its own sections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum View {
+    /// The inbox and the focused pull request's sections.
+    #[default]
+    Merges,
+    /// The workspaces and the machines terminals open on.
+    Remotes,
+}
+
+impl View {
+    pub const ALL: [Self; 2] = [Self::Merges, Self::Remotes];
+
+    /// Its name, which the saved layouts key it by.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Merges => "Merges",
+            Self::Remotes => "Remotes",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|view| view.name() == name)
+    }
+
+    /// Its sections, in the order its default column stacks them.
+    #[must_use]
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            Self::Merges => &[
+                Section::Inbox,
+                Section::Stack,
+                Section::Threads,
+                Section::Files,
+                Section::Repos,
+            ],
+            Self::Remotes => &[Section::Workspaces, Section::Hosts],
         }
     }
 }
@@ -140,6 +208,8 @@ pub struct SectionPanel {
     /// Where the panel was drawn in the last frame, without its tab bar.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     _sidebar: Subscription,
+    /// What a Remotes section's title counts.
+    _remotes: Vec<Subscription>,
 }
 
 impl EventEmitter<PanelEvent> for SectionPanel {}
@@ -193,6 +263,7 @@ impl SectionPanel {
         let body = cx.new(|cx| SectionBody {
             section,
             _sidebar: cx.observe(&sidebar, |_, _, cx| cx.notify()),
+            _remotes: crate::remotes::observe(section, cx),
             sidebar: sidebar.clone(),
             slots: slots.clone(),
             scroll: ScrollHandle::new(),
@@ -203,6 +274,7 @@ impl SectionPanel {
             section,
             focus: focus.unwrap_or_else(|| cx.focus_handle()),
             _sidebar: cx.observe(&sidebar, |_, _, cx| cx.notify()),
+            _remotes: crate::remotes::observe(section, cx),
             sidebar,
             slots,
             body,
@@ -784,14 +856,17 @@ pub fn default_layout(sections: &[Section], window: &mut Window, cx: &mut App) -
         })
 }
 
-/// Points the sidebar at `dock`, and puts every section the dock does not
-/// hold yet in its left region: the default column on a first start, or
-/// under what a saved sidebar holds (a section newer than the layout).
-pub fn install(dock: &Entity<DockArea>, window: &mut Window, cx: &mut App) {
+/// Points the sidebar at `dock`, and puts every section of `view` the dock
+/// does not hold yet in its left region: the default column on a first
+/// start, or under what a saved sidebar holds (a section newer than the
+/// layout).
+pub fn install(dock: &Entity<DockArea>, view: View, window: &mut Window, cx: &mut App) {
     let sidebar = Sidebar::global(cx);
     sidebar.update(cx, |sidebar, _| sidebar.set_dock(dock.downgrade()));
-    let missing: Vec<Section> = Section::ALL
-        .into_iter()
+    let missing: Vec<Section> = view
+        .sections()
+        .iter()
+        .copied()
         .filter(|section| section_panel(dock.read(cx), *section, cx).is_none())
         .collect();
     if missing.is_empty() {
@@ -827,6 +902,91 @@ pub fn install(dock: &Entity<DockArea>, window: &mut Window, cx: &mut App) {
             dock.move_panel(id, target, window, cx);
         });
     }
+}
+
+/// The view the sidebar shows: Remotes when its left region holds one of
+/// Remotes' sections, else Merges.
+#[must_use]
+pub fn shown_view(dock: &DockArea, cx: &App) -> View {
+    let remotes = sidebar_sections(dock)
+        .iter()
+        .any(|panel| panel.read(cx).section.view() == View::Remotes);
+    if remotes { View::Remotes } else { View::Merges }
+}
+
+/// The section panels in the sidebar, in layout order.
+#[must_use]
+pub fn sidebar_sections(dock: &DockArea) -> Vec<Entity<SectionPanel>> {
+    sidebar_groups(dock).into_iter().flatten().collect()
+}
+
+/// The sidebar's layout as `state` saved it: its splits and tab groups,
+/// each section the one in `live` when it is there, built again from what
+/// it saved otherwise. A section `dock` holds already and a panel that is
+/// no section are left out, and so is what they leave empty.
+pub fn layout_from_state(
+    state: &PanelState,
+    live: &[Entity<SectionPanel>],
+    dock: &Entity<DockArea>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<DockLayout> {
+    match &state.info {
+        PanelInfo::Stack { sizes, .. } => {
+            let mut children = Vec::new();
+            for (ix, child) in state.children.iter().enumerate() {
+                if let Some(layout) = layout_from_state(child, live, dock, window, cx) {
+                    let size = sizes.get(ix).copied().filter(|size| *size > Pixels::ZERO);
+                    children.push((layout, size));
+                }
+            }
+            let split = match state.info.axis()? {
+                Axis::Horizontal => DockLayout::h_split(),
+                Axis::Vertical => DockLayout::v_split(),
+            };
+            (!children.is_empty()).then(|| {
+                children
+                    .into_iter()
+                    .fold(split, |split, (child, size)| split.child(child, size))
+            })
+        }
+        PanelInfo::Tabs { active_index } => {
+            let mut tabs = DockLayout::tabs();
+            let mut any = false;
+            for child in &state.children {
+                if let Some(panel) = section_from_state(child, live, dock, window, cx) {
+                    tabs = tabs.panel_view(panel, cx);
+                    any = true;
+                }
+            }
+            any.then(|| tabs.active_index(*active_index))
+        }
+        PanelInfo::Panel(_) => {
+            let panel = section_from_state(state, live, dock, window, cx)?;
+            Some(DockLayout::tabs().panel_view(panel, cx))
+        }
+    }
+}
+
+/// The section a saved leaf names: see [`layout_from_state`].
+fn section_from_state(
+    state: &PanelState,
+    live: &[Entity<SectionPanel>],
+    dock: &Entity<DockArea>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<dyn BasePanelView>> {
+    let section = Section::ALL
+        .into_iter()
+        .find(|section| section.name() == state.panel_name)?;
+    if section_panel(dock.read(cx), section, cx).is_some() {
+        return None;
+    }
+    if let Some(panel) = live.iter().find(|panel| panel.read(cx).section == section) {
+        return Some(tab_handle(panel.clone()));
+    }
+    let context = PanelBuildContext::new(dock.downgrade(), state, &state.info);
+    PanelRegistry::build_panel(&state.panel_name, context, window, cx)
 }
 
 /// Tells each section which region of `dock` it is in now. A section that
@@ -1124,6 +1284,8 @@ struct SectionBody {
     scroll: ScrollHandle,
     look: Look,
     _sidebar: Subscription,
+    /// What a Remotes section lists.
+    _remotes: Vec<Subscription>,
 }
 
 impl Render for SectionBody {
@@ -1133,6 +1295,11 @@ impl Render for SectionBody {
         let t = ui::theme(cx);
         let c = &t.colors;
         let (section, slots, look) = (self.section, self.slots.clone(), self.look);
+        let remote = match (look.collapsed, section) {
+            (false, Section::Workspaces) => Some(crate::remotes::workspaces_body(&t, cx)),
+            (false, Section::Hosts) => Some(crate::remotes::hosts_body(&t, cx)),
+            _ => None,
+        };
         let (title, content, note) = self.sidebar.update(cx, |sidebar, cx| {
             sidebar.spinners = slots;
             let title = look.owns_title.then(|| sidebar.title_row(&t, cx)).flatten();
@@ -1143,6 +1310,7 @@ impl Render for SectionBody {
                 (false, Section::Threads) => sidebar.threads_section(&t, cx),
                 (false, Section::Files) => sidebar.files_section(&t, cx),
                 (false, Section::Repos) => Some(sidebar.repos_body(&t, cx)),
+                (false, Section::Workspaces | Section::Hosts) => remote,
             };
             (title, content, sidebar.note(section, cx))
         });

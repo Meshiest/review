@@ -1014,6 +1014,30 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Scrolls the Workspaces section into view with the keyboard in
+    /// workspace `id`'s directory.
+    pub fn reveal_workspace(
+        &mut self,
+        id: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_workspaces(window, cx);
+        if let Some(row) = self.workspace_rows.iter().find(|row| row.id == Some(id)) {
+            let path = row.path.clone();
+            path.update(cx, |path, cx| path.focus(window, cx));
+        }
+    }
+
+    /// Whether workspace `id`'s directory has the keyboard, for tests.
+    #[must_use]
+    pub fn workspace_has_focus(&self, id: WorkspaceId, window: &Window, cx: &App) -> bool {
+        self.workspace_rows
+            .iter()
+            .find(|row| row.id == Some(id))
+            .is_some_and(|row| row.path.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     /// The workspaces as the rows hold them now, for tests.
     #[must_use]
     pub fn workspace_entries(&self, cx: &App) -> Vec<WorkspaceEntry> {
