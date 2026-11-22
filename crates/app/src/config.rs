@@ -250,10 +250,18 @@ fn local_machine() -> String {
 
 /// Whether `pattern`, a workspace's `owner/name` (on any forge) or
 /// `host/owner/name`, names `repo`. Forges compare names ignoring case.
+/// A pattern that reads as pinned ([`pinned_repo`]) names only its own
+/// forge's repository, never one elsewhere whose group is spelled like the
+/// host; one with a dotless first part, such as an intranet host, can be
+/// read either way.
 #[must_use]
 pub fn repo_matches(pattern: &str, repo: &RepoRef) -> bool {
-    let pattern = pattern.trim().trim_matches('/');
     let path = repo.path();
+    if let Some(pinned) = pinned_repo(pattern) {
+        return pinned.host.eq_ignore_ascii_case(&repo.host)
+            && pinned.path().eq_ignore_ascii_case(&path);
+    }
+    let pattern = pattern.trim().trim_matches('/');
     pattern.eq_ignore_ascii_case(&path)
         || pattern.split_once('/').is_some_and(|(host, rest)| {
             host.eq_ignore_ascii_case(&repo.host) && rest.eq_ignore_ascii_case(&path)
@@ -1433,6 +1441,13 @@ host = \"git.example.org\"
         let nested = RepoRef::new("gitlab.com", "group/sub", "a");
         assert!(workspace("group/sub/a", "/a").is_for(&nested));
         assert!(workspace("gitlab.com/group/sub/a", "/a").is_for(&nested));
+        // A group spelled like a host on another forge is not the pinned
+        // repository.
+        let lookalike = RepoRef::new("git.evil.test", "github.com/o", "a");
+        assert!(!workspace("github.com/o/a", "/a").is_for(&lookalike));
+        assert!(workspace("github.com/o/a", "/a").is_for(&repo));
+        let intranet = RepoRef::new("forgejo", "o", "a");
+        assert!(workspace("forgejo/o/a", "/a").is_for(&intranet));
         assert_eq!(repo_pattern(&nested), "gitlab.com/group/sub/a");
         assert_eq!(pinned_repo("gitlab.com/group/sub/a"), Some(nested));
         assert_eq!(
