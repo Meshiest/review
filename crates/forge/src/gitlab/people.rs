@@ -1,10 +1,11 @@
 //! GitLab reviewers, assignees and labels. The pickers are REST
 //! (`GET /projects/:id/users`, `GET /projects/:id/labels`); every write is
 //! one `PUT .../merge_requests/:iid` with `reviewer_ids`, `assignee_ids`,
-//! `add_labels` or `remove_labels`, followed by a `PullRequest` read for the
-//! answer. `reviewer_ids` and `assignee_ids` replace the whole list, so the
-//! current one is read first (from REST: GraphQL's reviewer list also holds
-//! the people who only approved). Writes are never resent.
+//! `add_labels` or `remove_labels` (issues: `PUT .../issues/:iid` with the
+//! same bodies), followed by a `PullRequest` read for the answer.
+//! `reviewer_ids` and `assignee_ids` replace the whole list, so the current
+//! one is read first (from REST: GraphQL's reviewer list also holds the
+//! people who only approved). Writes are never resent.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -206,17 +207,10 @@ pub(super) async fn set_assignees(
         .iter()
         .map(|user| user.to_user(host))
         .collect();
-    let (add, remove) = plan_users(&current, users);
-    if add.is_empty() && remove.is_empty() {
-        return Forge::pull_request(gitlab, repo, number).await;
+    match assignee_body(gitlab, &current, users).await? {
+        Some(body) => gitlab.update_merge_request(repo, number, body).await,
+        None => Forge::pull_request(gitlab, repo, number).await,
     }
-    let kept = without(&current, &remove);
-    let ids = gitlab
-        .user_numbers(&[kept.as_slice(), add.as_slice()].concat())
-        .await?;
-    gitlab
-        .update_merge_request(repo, number, json!({"assignee_ids": id_list(ids)}))
-        .await
 }
 
 pub(super) async fn set_labels(
@@ -225,17 +219,56 @@ pub(super) async fn set_labels(
     number: PrNumber,
     labels: &[String],
 ) -> Result<PullRequest> {
-    // GitLab makes a label out of an unknown name, so names are checked first.
-    let wanted = gitlab
+    let wanted = resolve_labels(gitlab, repo, labels).await?;
+    let current = Forge::pull_request(gitlab, repo, number).await?;
+    match label_body(&current.labels, &wanted) {
+        Some(body) => gitlab.update_merge_request(repo, number, body).await,
+        None => Ok(current),
+    }
+}
+
+/// The `assignee_ids` that make `users` the assignees instead of
+/// `current`, for a merge request or an issue `PUT`; `None` when nothing
+/// changes.
+pub(super) async fn assignee_body(
+    gitlab: &GitLab,
+    current: &[User],
+    users: &[User],
+) -> Result<Option<Value>> {
+    let (add, remove) = plan_users(current, users);
+    if add.is_empty() && remove.is_empty() {
+        return Ok(None);
+    }
+    let kept = without(current, &remove);
+    let ids = gitlab
+        .user_numbers(&[kept.as_slice(), add.as_slice()].concat())
+        .await?;
+    Ok(Some(json!({"assignee_ids": id_list(ids)})))
+}
+
+/// `labels` as the project spells them; a name it lacks is
+/// [`crate::Error::NotFound`]. GitLab would make a label out of an unknown
+/// name, so names are checked before anything is read or sent.
+pub(super) async fn resolve_labels(
+    gitlab: &GitLab,
+    repo: &RepoRef,
+    labels: &[String],
+) -> Result<Vec<String>> {
+    gitlab
         .picker
         .resolve_labels(gitlab.http.now(), repo, labels, || {
             fetch_labels(gitlab, repo)
         })
-        .await?;
-    let current = Forge::pull_request(gitlab, repo, number).await?;
-    let (add, remove) = plan_labels(&current.labels, &wanted);
+        .await
+}
+
+/// The `add_labels` and `remove_labels` that make `wanted` (from
+/// [`resolve_labels`]) the labels instead of `current`, for a merge
+/// request or an issue `PUT`; `None` when nothing changes.
+pub(super) fn label_body(current: &[Label], wanted: &[String]) -> Option<Value> {
+    let (add, remove) = plan_labels(current, wanted);
     if add.is_empty() && remove.is_empty() {
-        return Ok(current);
+        return None;
     }
     let mut body = serde_json::Map::new();
     if !add.is_empty() {
@@ -244,9 +277,7 @@ pub(super) async fn set_labels(
     if !remove.is_empty() {
         body.insert("remove_labels".to_owned(), json!(remove.join(",")));
     }
-    gitlab
-        .update_merge_request(repo, number, Value::Object(body))
-        .await
+    Some(Value::Object(body))
 }
 
 #[cfg(test)]

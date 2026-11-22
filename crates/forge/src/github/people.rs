@@ -1,7 +1,8 @@
 //! GitHub reviewers, assignees and labels. The pickers are GraphQL
 //! (`Collaborators`, `RepoLabels`); the writes are REST by login, slug and
 //! label name, so no node ids are needed, each followed by a `PullRequest`
-//! read for the answer. Writes are never resent.
+//! (or `Issue`: issues share the assignee and label calls) read for the
+//! answer. Writes are never resent.
 //!
 //! Operations: `Collaborators`, `RepoLabels`; REST `POST` and `DELETE`
 //! `.../pulls/{n}/requested_reviewers`, `.../issues/{n}/assignees` and
@@ -179,9 +180,54 @@ pub(super) async fn set_assignees(
     users: &[User],
 ) -> Result<PullRequest> {
     let current = Forge::pull_request(github, repo, number).await?;
-    let (add, remove) = plan_users(&current.assignees, users);
-    if add.is_empty() && remove.is_empty() {
+    if !apply_assignees(github, repo, number.0, &current.assignees, users).await? {
         return Ok(current);
+    }
+    Forge::pull_request(github, repo, number).await
+}
+
+pub(super) async fn set_labels(
+    github: &GitHub,
+    repo: &RepoRef,
+    number: PrNumber,
+    labels: &[String],
+) -> Result<PullRequest> {
+    let wanted = resolve_labels(github, repo, labels).await?;
+    let current = Forge::pull_request(github, repo, number).await?;
+    if !apply_labels(github, repo, number.0, &current.labels, &wanted).await? {
+        return Ok(current);
+    }
+    Forge::pull_request(github, repo, number).await
+}
+
+/// `labels` as the repository spells them; a name it lacks is
+/// [`crate::Error::NotFound`]. GitHub would make a label out of an unknown
+/// name, so names are checked before anything is read or sent.
+pub(super) async fn resolve_labels(
+    github: &GitHub,
+    repo: &RepoRef,
+    labels: &[String],
+) -> Result<Vec<String>> {
+    github
+        .picker
+        .resolve_labels(github.http.now(), repo, labels, || {
+            fetch_labels(github, repo)
+        })
+        .await
+}
+
+/// Makes `users` the assignees of issue or pull request `number` (both are
+/// `.../issues/{n}/assignees`), from `current`. False when nothing changed.
+pub(super) async fn apply_assignees(
+    github: &GitHub,
+    repo: &RepoRef,
+    number: u64,
+    current: &[User],
+    users: &[User],
+) -> Result<bool> {
+    let (add, remove) = plan_users(current, users);
+    if add.is_empty() && remove.is_empty() {
+        return Ok(false);
     }
     let n = number.to_string();
     for (method, change) in [(Method::Post, add), (Method::Delete, remove)] {
@@ -198,26 +244,22 @@ pub(super) async fn set_assignees(
             )
             .await?;
     }
-    Forge::pull_request(github, repo, number).await
+    Ok(true)
 }
 
-pub(super) async fn set_labels(
+/// Makes `wanted` (from [`resolve_labels`]) the labels of issue or pull
+/// request `number` (both are `.../issues/{n}/labels`), from `current`.
+/// False when nothing changed.
+pub(super) async fn apply_labels(
     github: &GitHub,
     repo: &RepoRef,
-    number: PrNumber,
-    labels: &[String],
-) -> Result<PullRequest> {
-    // GitHub makes a label out of an unknown name, so names are checked first.
-    let wanted = github
-        .picker
-        .resolve_labels(github.http.now(), repo, labels, || {
-            fetch_labels(github, repo)
-        })
-        .await?;
-    let current = Forge::pull_request(github, repo, number).await?;
-    let (add, remove) = plan_labels(&current.labels, &wanted);
+    number: u64,
+    current: &[Label],
+    wanted: &[String],
+) -> Result<bool> {
+    let (add, remove) = plan_labels(current, wanted);
     if add.is_empty() && remove.is_empty() {
-        return Ok(current);
+        return Ok(false);
     }
     let n = number.to_string();
     if !add.is_empty() {
@@ -235,7 +277,7 @@ pub(super) async fn set_labels(
             .rest_write(Method::Delete, repo, &["issues", &n, "labels", name], None)
             .await?;
     }
-    Forge::pull_request(github, repo, number).await
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -28,10 +28,11 @@ use crate::gitlab::GitLab;
 use crate::http::{Clock, TokioClock};
 use crate::http::{HttpClient, HttpOptions, ReqwestTransport, Transport};
 use crate::model::{
-    CheckRun, CiDetail, CiJob, CiRun, Comment, CommentId, ForgeKind, InboxSection, JobId, Label,
-    LogChunk, MergeOptions, MergeSettings, Mergeability, NewComment, PendingComment, PendingReview,
-    PrNumber, PullRequest, RepoRef, Review, ReviewId, RunId, Sha, Snapshot, Stack, SuggestionId,
-    Thread, ThreadId, User, Verdict, ViewedFile,
+    CheckRun, CiDetail, CiJob, CiRun, CloseReason, Comment, CommentId, ForgeKind, InboxSection,
+    Issue, IssueLink, IssueNumber, IssueSection, ItemKind, JobId, Label, LogChunk, MergeOptions,
+    MergeSettings, Mergeability, NewComment, PendingComment, PendingReview, PrNumber, PullRequest,
+    RepoRef, Review, ReviewId, RunId, Sha, Snapshot, Stack, SuggestionId, Thread, ThreadId, User,
+    Verdict, ViewedFile,
 };
 use crate::watch::{Change, SubscriptionId, WatchEvent, WatchTarget, Watcher};
 
@@ -461,6 +462,21 @@ pub enum Request {
     CiJob(RepoRef, JobId),
     /// The log from a byte offset.
     JobLog(RepoRef, JobId, u64),
+
+    IssueInbox(IssueSection),
+    Issue(RepoRef, IssueNumber),
+    IssueThreads(RepoRef, IssueNumber),
+    IssueLinks(RepoRef, IssueNumber),
+    PullRequestLinks(RepoRef, PrNumber),
+    /// A number that may be an issue or a pull request.
+    ItemKind(RepoRef, u64),
+    AddIssueComment(RepoRef, IssueNumber, String),
+    ReplyIssueThread(RepoRef, IssueNumber, ThreadId, String),
+    CloseIssue(RepoRef, IssueNumber, Option<CloseReason>),
+    ReopenIssue(RepoRef, IssueNumber),
+    SetIssueAssignees(RepoRef, IssueNumber, Vec<User>),
+    /// By name.
+    SetIssueLabels(RepoRef, IssueNumber, Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -495,6 +511,14 @@ pub enum Response {
     Users(Vec<User>),
     /// `Labels`.
     Labels(Vec<Label>),
+    /// `IssueInbox`.
+    Issues(Vec<Issue>),
+    /// `Issue` and the issue writes; `IssueThreads` answers `Threads`, the
+    /// comment writes `Comment`.
+    Issue(Box<Issue>),
+    /// `IssueLinks` and `PullRequestLinks`.
+    IssueLinks(Vec<IssueLink>),
+    ItemKind(ItemKind),
 }
 
 impl Request {
@@ -604,6 +628,32 @@ impl Request {
             Self::CiJob(repo, job) => Response::CiJob(Box::new(forge.ci_job(&repo, &job).await?)),
             Self::JobLog(repo, job, from) => {
                 Response::LogChunk(forge.job_log(&repo, &job, from).await?)
+            }
+            Self::IssueInbox(section) => Response::Issues(forge.issue_inbox(&section).await?),
+            Self::Issue(repo, n) => Response::Issue(Box::new(forge.issue(&repo, n).await?)),
+            Self::IssueThreads(repo, n) => Response::Threads(forge.issue_threads(&repo, n).await?),
+            Self::IssueLinks(repo, n) => Response::IssueLinks(forge.issue_links(&repo, n).await?),
+            Self::PullRequestLinks(repo, n) => {
+                Response::IssueLinks(forge.pull_request_links(&repo, n).await?)
+            }
+            Self::ItemKind(repo, n) => Response::ItemKind(forge.item_kind(&repo, n).await?),
+            Self::AddIssueComment(repo, n, body) => {
+                Response::Comment(Box::new(forge.add_issue_comment(&repo, n, &body).await?))
+            }
+            Self::ReplyIssueThread(repo, n, thread, body) => Response::Comment(Box::new(
+                forge.reply_issue_thread(&repo, n, &thread, &body).await?,
+            )),
+            Self::CloseIssue(repo, n, reason) => {
+                Response::Issue(Box::new(forge.close_issue(&repo, n, reason).await?))
+            }
+            Self::ReopenIssue(repo, n) => {
+                Response::Issue(Box::new(forge.reopen_issue(&repo, n).await?))
+            }
+            Self::SetIssueAssignees(repo, n, users) => {
+                Response::Issue(Box::new(forge.set_issue_assignees(&repo, n, &users).await?))
+            }
+            Self::SetIssueLabels(repo, n, labels) => {
+                Response::Issue(Box::new(forge.set_issue_labels(&repo, n, &labels).await?))
             }
         })
     }

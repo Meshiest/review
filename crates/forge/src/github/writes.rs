@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 use super::{
     Actor, Connection, GitHub, IssueCommentNode, Oid, RepoEnvelope, ReviewCommentNode,
-    ReviewStateWire, SubjectType, THREADS_PAGE, ThreadNode, comment, map_threads, range_start,
-    review_state, side, user, variables,
+    ReviewStateWire, SubjectType, THREADS_PAGE, ThreadNode, comment, issue_comment, map_threads,
+    range_start, review_state, side, user, variables,
 };
 use crate::error::{Error, Result};
 use crate::http::{HttpRequest, Url};
@@ -440,30 +440,25 @@ pub(super) async fn add_comment(
     body: &str,
 ) -> Result<Comment> {
     let id = github.pull_request_id(repo, number).await?;
+    comment_on(github, id.as_str(), body).await
+}
+
+/// `addComment` on an issue or a pull request, by its node id.
+pub(super) async fn comment_on(github: &GitHub, subject: &str, body: &str) -> Result<Comment> {
     let operation = "AddComment";
     let payload: AddCommentPayload = github
         .mutate(
             operation,
             "addComment",
             ADD_COMMENT,
-            json!({"subjectId": id, "body": body}),
+            json!({"subjectId": subject, "body": body}),
         )
         .await?;
     let node = payload
         .comment_edge
         .and_then(|edge| edge.node)
         .ok_or_else(|| decode_error(operation, "no comment in the payload".into()))?;
-    Ok(Comment {
-        id: CommentId::new(node.id),
-        author: user(node.author),
-        body: node.body,
-        created_at: node.created_at,
-        edited_at: node.last_edited_at,
-        web_url: node.url,
-        review: None,
-        verdict: None,
-        suggestions: Vec::new(),
-    })
+    Ok(issue_comment(node))
 }
 
 pub(super) async fn set_viewed(

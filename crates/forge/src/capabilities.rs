@@ -57,6 +57,42 @@ pub enum StackSupport {
     BaseBranch,
 }
 
+/// Which [`IssueLinkKind`]s a forge reports; a kind it lacks is never in
+/// [`crate::Forge::issue_links`].
+///
+/// [`IssueLinkKind`]: crate::model::IssueLinkKind
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LinkKinds {
+    /// `Parent` and `Child`: GitHub sub-issues, GitLab work item hierarchy
+    /// (tasks under an issue). Forgejo has none.
+    pub hierarchy: bool,
+    /// `Blocks` and `BlockedBy`: GitHub issue dependencies, GitLab
+    /// `blocks` / `is_blocked_by` links (a paid tier), Forgejo dependencies.
+    pub blocking: bool,
+    /// `Relates`: GitLab `relates_to` only.
+    pub relates: bool,
+    /// `ClosedBy`: GitHub `closedByPullRequestsReferences`, GitLab
+    /// `closed_by`, Forgejo timeline `pull_ref` with a closing keyword.
+    pub closed_by: bool,
+    /// `Mentioned`: GitHub cross-reference events, GitLab
+    /// `related_merge_requests`, Forgejo timeline `*_ref` events.
+    pub mentioned: bool,
+}
+
+/// Where [`crate::Forge::pull_request_links`] finds the issues a pull
+/// request closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosingSource {
+    /// The forge's own list (GitHub `closingIssuesReferences`, GitLab
+    /// `closes_issues`), manual links included.
+    Api,
+    /// No API (Forgejo): the closing keywords in the pull request's
+    /// description, found by [`crate::refs::references`]. Commit messages
+    /// are not read.
+    Description,
+}
+
 /// One row of the matrix per field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Capabilities {
@@ -110,6 +146,23 @@ pub struct Capabilities {
     /// List endpoints send ETags, so polling can be conditional. Forgejo's
     /// `/pulls` does not; poll it with `updated_at` / `since`.
     pub etag_polling: bool,
+    /// The issue inbox's "mentioning me" section: GitHub `mentions:@me`,
+    /// Forgejo `mentioned=true`. GitLab's issue list has no such filter.
+    pub issue_mentions: bool,
+    /// Closing an issue takes a reason ([`crate::Forge::close_issue`]):
+    /// GitHub `stateReason`. Elsewhere the reason is not sent.
+    pub issue_close_reasons: bool,
+    /// An issue thread takes replies ([`crate::Forge::reply_issue_thread`]):
+    /// GitLab discussions. GitHub and Forgejo issue comments are flat.
+    pub issue_thread_replies: bool,
+    /// Issues and pull requests share one number sequence, so a bare `#12`
+    /// may be either and [`crate::Forge::item_kind`] tells which (GitHub,
+    /// Forgejo). GitLab numbers them apart and writes `#12` and `!12`.
+    pub shared_numbers: bool,
+    /// The link kinds [`crate::Forge::issue_links`] reports.
+    pub issue_links: LinkKinds,
+    /// Where a pull request's closing issues come from.
+    pub closing_issues: ClosingSource,
 }
 
 impl Capabilities {
@@ -136,6 +189,18 @@ impl Capabilities {
         team_reviewers: true,
         stacks: StackSupport::Native,
         etag_polling: true,
+        issue_mentions: true,
+        issue_close_reasons: true,
+        issue_thread_replies: false,
+        shared_numbers: true,
+        issue_links: LinkKinds {
+            hierarchy: true,
+            blocking: true,
+            relates: false,
+            closed_by: true,
+            mentioned: true,
+        },
+        closing_issues: ClosingSource::Api,
     };
 
     pub const GITLAB: Self = Self {
@@ -161,6 +226,18 @@ impl Capabilities {
         team_reviewers: false,
         stacks: StackSupport::Native,
         etag_polling: true,
+        issue_mentions: false,
+        issue_close_reasons: false,
+        issue_thread_replies: true,
+        shared_numbers: false,
+        issue_links: LinkKinds {
+            hierarchy: true,
+            blocking: true,
+            relates: true,
+            closed_by: true,
+            mentioned: true,
+        },
+        closing_issues: ClosingSource::Api,
     };
 
     /// Forgejo, gated on the server version (`GET /api/v1/version`): v16 adds
@@ -192,6 +269,18 @@ impl Capabilities {
             team_reviewers: true,
             stacks: StackSupport::BaseBranch,
             etag_polling: false,
+            issue_mentions: true,
+            issue_close_reasons: false,
+            issue_thread_replies: false,
+            shared_numbers: true,
+            issue_links: LinkKinds {
+                hierarchy: false,
+                blocking: true,
+                relates: false,
+                closed_by: true,
+                mentioned: true,
+            },
+            closing_issues: ClosingSource::Description,
         }
     }
 
@@ -322,5 +411,18 @@ mod tests {
             Capabilities::baseline(ForgeKind::Forgejo).stacks,
             StackSupport::BaseBranch
         );
+    }
+
+    #[test]
+    fn issue_rows_match_the_matrix() {
+        let [github, gitlab, forgejo] = ForgeKind::ALL.map(Capabilities::baseline);
+        assert!(github.shared_numbers && forgejo.shared_numbers && !gitlab.shared_numbers);
+        assert!(!gitlab.issue_mentions && github.issue_mentions && forgejo.issue_mentions);
+        assert!(gitlab.issue_thread_replies && !github.issue_thread_replies);
+        assert!(github.issue_close_reasons && !gitlab.issue_close_reasons);
+        assert!(gitlab.issue_links.relates && !github.issue_links.relates);
+        assert!(!forgejo.issue_links.hierarchy && forgejo.issue_links.blocking);
+        assert_eq!(forgejo.closing_issues, ClosingSource::Description);
+        assert_eq!(github.closing_issues, ClosingSource::Api);
     }
 }

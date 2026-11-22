@@ -7,16 +7,22 @@ use crate::error::{Error, Result};
 #[cfg(doc)]
 use crate::model::PendingPlace;
 use crate::model::{
-    CheckRun, CiDetail, CiJob, CiRun, CiState, Comment, CommentId, ForgeKind, InboxSection, JobId,
-    Label, LogChunk, MergeOptions, MergeSettings, Mergeability, NewComment, PendingComment,
-    PendingReview, PrNumber, PullRequest, PullRequestPulse, RepoRef, Review, ReviewId, RunId, Sha,
-    Snapshot, Stack, SuggestionId, Thread, ThreadId, User, Verdict, ViewedFile,
+    CheckRun, CiDetail, CiJob, CiRun, CiState, CloseReason, Comment, CommentId, ForgeKind,
+    InboxSection, Issue, IssueLink, IssueNumber, IssueSection, ItemKind, JobId, Label, LogChunk,
+    MergeOptions, MergeSettings, Mergeability, NewComment, PendingComment, PendingReview, PrNumber,
+    PullRequest, PullRequestPulse, RepoRef, Review, ReviewId, RunId, Sha, Snapshot, Stack,
+    SuggestionId, Thread, ThreadId, User, Verdict, ViewedFile,
 };
 #[cfg(doc)]
 use crate::people::COLLABORATOR_LIMIT;
 
-/// Most pull requests one inbox call returns (most recently updated first).
+/// Most pull requests (or issues) one inbox call returns (most recently
+/// updated first).
 pub const INBOX_LIMIT: usize = 100;
+
+/// Most references in a pull request's description that Forgejo's
+/// [`Forge::pull_request_links`] looks up, one request each.
+pub const DESCRIPTION_REFERENCE_LIMIT: usize = 20;
 
 /// One forge account on one host: the reads and the review writes.
 ///
@@ -621,6 +627,191 @@ pub trait Forge: Send + Sync + 'static {
         number: PrNumber,
         labels: &[String],
     ) -> Result<PullRequest> {
+        let _ = (repo, number, labels);
+        unsupported(self.kind(), "labels")
+    }
+
+    // ---- issues -------------------------------------------------------------
+    //
+    // An issue's conversation is the pull request's without reviews, diffs,
+    // checks or merging: the reads below, then the writes, which follow the
+    // write rules above and return the issue as it now reads. The pickers
+    // are the repository's ([`Self::collaborators`], [`Self::labels`]).
+    // Issue lists are always issues: pull requests are left out, also where
+    // the forge's issue endpoints list both.
+
+    /// The issues of one inbox section, most recently updated first, at
+    /// most [`INBOX_LIMIT`].
+    ///
+    /// - GitHub: `search(type: ISSUE)` with `is:issue is:open
+    ///   assignee:@me` / `author:@me` / `mentions:@me` / `repo:o/r`.
+    /// - GitLab: `GET /issues?scope=assigned_to_me|created_by_me&state=opened`;
+    ///   a repo is `GET /projects/:id/issues?state=opened`. No "mentioning
+    ///   me" filter ([`Capabilities::issue_mentions`]): `Unsupported`.
+    /// - Forgejo: `GET /repos/issues/search?type=issues&state=open` with
+    ///   `assigned`, `created` or `mentioned`; a repo is `GET
+    ///   /repos/{o}/{r}/issues?type=issues&state=open`.
+    async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
+        let _ = section;
+        unsupported(self.kind(), "issues")
+    }
+
+    /// One issue. A pull request's number is [`Error::NotFound`].
+    ///
+    /// GitHub `repository.issue(number)`; GitLab `GET
+    /// /projects/:id/issues/:iid`; Forgejo `GET /repos/{o}/{r}/issues/{i}`.
+    async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        let _ = (repo, number);
+        unsupported(self.kind(), "issues")
+    }
+
+    /// The issue's conversation, oldest first: every thread has anchor
+    /// `None`. System events (labels, closes, references) are left out;
+    /// [`Self::issue_links`] has the references.
+    ///
+    /// - GitHub: `Issue.comments`, one thread per comment.
+    /// - GitLab: `GET .../issues/:iid/discussions` (threads with replies;
+    ///   system notes left out).
+    /// - Forgejo: `GET .../issues/{i}/comments`, one thread per comment.
+    async fn issue_threads(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<Thread>> {
+        let _ = (repo, number);
+        unsupported(self.kind(), "issues")
+    }
+
+    /// The issue's links to other issues and pull requests, in kind order,
+    /// each (kind, target) once. Kinds the forge lacks are absent
+    /// ([`Capabilities::issue_links`]).
+    ///
+    /// - GitHub: `Issue.parent`, `subIssues`, `blockedBy`, `blocking`,
+    ///   `closedByPullRequestsReferences(includeClosedPrs: true)` and the
+    ///   timeline's `CrossReferencedEvent`s.
+    /// - GitLab: `GET .../issues/:iid/links` (`relates_to`, `blocks`,
+    ///   `is_blocked_by`), `GET .../closed_by`, `GET
+    ///   .../related_merge_requests`, and GraphQL `workItems(iid)` with the
+    ///   hierarchy widget for parent and children.
+    /// - Forgejo: `GET .../issues/{i}/dependencies` (blocked by), `GET
+    ///   .../issues/{i}/blocks`, and `GET .../issues/{i}/timeline`
+    ///   (`issue_ref`, `comment_ref`, `pull_ref`; a closing `pull_ref` is
+    ///   `ClosedBy`).
+    async fn issue_links(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<IssueLink>> {
+        let _ = (repo, number);
+        unsupported(self.kind(), "issue links")
+    }
+
+    /// The issues a pull request is linked to: the ones it closes on merge
+    /// (`Closes`) and, where the forge lists them, others it is related to.
+    ///
+    /// - GitHub: `PullRequest.closingIssuesReferences` (closing keywords and
+    ///   manual links).
+    /// - GitLab: `GET .../merge_requests/:iid/closes_issues`, and
+    ///   `related_issues` as `Mentioned`.
+    /// - Forgejo ([`ClosingSource::Description`]): no API. The description
+    ///   is read with [`crate::refs::references`]; its closing references
+    ///   to issues are `Closes`, the other issues it names `Mentioned`
+    ///   (each looked up for its title and state, at most
+    ///   [`DESCRIPTION_REFERENCE_LIMIT`]), plus the pull request's own
+    ///   dependencies (`BlockedBy`, `Blocks`).
+    ///
+    /// [`ClosingSource::Description`]: crate::capabilities::ClosingSource::Description
+    async fn pull_request_links(&self, repo: &RepoRef, number: PrNumber) -> Result<Vec<IssueLink>> {
+        let _ = (repo, number);
+        unsupported(self.kind(), "linked issues")
+    }
+
+    /// Whether `number` is an issue or a pull request, for a `#12` found by
+    /// [`crate::refs::references`]. Cheap after the first ask: a number
+    /// never changes kind, so each backend keeps the answers. A number that
+    /// is neither is [`Error::NotFound`].
+    ///
+    /// GitHub `repository.issueOrPullRequest(number){__typename}`; Forgejo
+    /// `GET /repos/{o}/{r}/issues/{i}` (`pull_request` is set on a pull
+    /// request). GitLab numbers the two apart and its references say which
+    /// ([`Capabilities::shared_numbers`]): the default.
+    async fn item_kind(&self, repo: &RepoRef, number: u64) -> Result<ItemKind> {
+        let _ = (repo, number);
+        unsupported(self.kind(), "telling issues and pull requests apart")
+    }
+
+    /// Adds a comment to the issue's conversation.
+    ///
+    /// GitHub `addComment(subjectId: <issue id>)`; GitLab `POST
+    /// .../issues/:iid/notes`; Forgejo `POST .../issues/{i}/comments`.
+    async fn add_issue_comment(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        body: &str,
+    ) -> Result<Comment> {
+        let _ = (repo, number, body);
+        unsupported(self.kind(), "issue comments")
+    }
+
+    /// Replies in one of the issue's threads.
+    ///
+    /// GitLab `POST .../issues/:iid/discussions/:id/notes`. GitHub and
+    /// Forgejo issue comments have no replies
+    /// ([`Capabilities::issue_thread_replies`]): the default.
+    async fn reply_issue_thread(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        thread: &ThreadId,
+        body: &str,
+    ) -> Result<Comment> {
+        let _ = (repo, number, thread, body);
+        unsupported(self.kind(), "issue thread replies")
+    }
+
+    /// Closes the issue, with a reason where the forge takes one
+    /// ([`Capabilities::issue_close_reasons`]; elsewhere it is not sent).
+    /// `Some(CloseReason::Duplicate)` is `Unsupported`: it needs the issue
+    /// it duplicates.
+    ///
+    /// GitHub `closeIssue(issueId, stateReason)`; GitLab `PUT
+    /// .../issues/:iid` with `state_event=close`; Forgejo `PATCH
+    /// .../issues/{i}` with `state: closed`.
+    async fn close_issue(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        reason: Option<CloseReason>,
+    ) -> Result<Issue> {
+        let _ = (repo, number, reason);
+        unsupported(self.kind(), "closing issues")
+    }
+
+    /// Reopens a closed issue.
+    ///
+    /// GitHub `reopenIssue`; GitLab `state_event=reopen`; Forgejo `state:
+    /// open`.
+    async fn reopen_issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        let _ = (repo, number);
+        unsupported(self.kind(), "reopening issues")
+    }
+
+    /// Makes `users` the issue's assignees, adding and removing the
+    /// difference: the endpoints of [`Self::set_assignees`] (GitHub and
+    /// Forgejo serve both through `.../issues/{n}`; GitLab `PUT
+    /// .../issues/:iid` with `assignee_ids`).
+    async fn set_issue_assignees(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        users: &[User],
+    ) -> Result<Issue> {
+        let _ = (repo, number, users);
+        unsupported(self.kind(), "assignees")
+    }
+
+    /// Makes `labels` (names the repository has) the issue's labels, like
+    /// [`Self::set_labels`] (GitLab `PUT .../issues/:iid` with `add_labels`
+    /// and `remove_labels`).
+    async fn set_issue_labels(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        labels: &[String],
+    ) -> Result<Issue> {
         let _ = (repo, number, labels);
         unsupported(self.kind(), "labels")
     }

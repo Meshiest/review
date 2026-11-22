@@ -29,6 +29,8 @@
 //!   v16+: `GET .../actions/runs/{run_id}/jobs`.
 //! - `stack`: no native API; base-branch rule over the open pull requests.
 //! - `viewed_files`: none [F5]; the trait default (Unsupported) stands.
+//! - Issues: `issues` (the same `/issues/{i}` endpoints, rows with
+//!   `pull_request` left out).
 //! - Web routes (`/{o}/{r}/...` without `/api`) need a login session, not a
 //!   token: never use them.
 
@@ -45,6 +47,7 @@ use crate::capabilities::{Capabilities, ForgejoVersion};
 use crate::error::{Error, Result};
 use crate::forge::{Forge, INBOX_LIMIT};
 use crate::http::{HttpClient, HttpRequest, Url};
+use crate::issues::KindCache;
 use crate::model::{
     AccountKind, Anchor, BranchRef, CheckRun, CheckRunId, CiState, Comment, CommentId, DiffStat,
     ForgeKind, InboxSection, JobId, Label, LineRef, Milestone, Position, PrNumber, PrState,
@@ -55,10 +58,12 @@ use crate::model::{
     CiDetail, CiJob, CiRun, LogChunk, MergeOptions, MergeSettings, Mergeability, NewComment,
     PendingComment, PendingReview, PullRequestPulse, Review, Verdict,
 };
+use crate::model::{CloseReason, Issue, IssueLink, IssueNumber, IssueSection, ItemKind};
 use crate::people::PickerCache;
 use crate::stack::stack_by_base_branch;
 
 mod ci;
+mod issues;
 mod lifecycle;
 mod people;
 mod writes;
@@ -74,6 +79,8 @@ pub struct Forgejo {
     version: ForgejoVersion,
     /// The collaborator and label lists behind the pickers.
     picker: PickerCache,
+    /// Which numbers are issues and which pull requests.
+    kinds: KindCache,
 }
 
 impl Forgejo {
@@ -107,6 +114,7 @@ impl Forgejo {
             api,
             version,
             picker: PickerCache::default(),
+            kinds: KindCache::default(),
         })
     }
 
@@ -548,9 +556,74 @@ impl Forge for Forgejo {
         Forgejo::pull_request_pulse(self, repo, number).await
     }
 
+    async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
+        issues::issue_inbox(self, section).await
+    }
+
+    async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        issues::issue(self, repo, number).await
+    }
+
+    async fn issue_threads(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<Thread>> {
+        issues::issue_threads(self, repo, number).await
+    }
+
+    async fn issue_links(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<IssueLink>> {
+        issues::issue_links(self, repo, number).await
+    }
+
+    async fn pull_request_links(&self, repo: &RepoRef, number: PrNumber) -> Result<Vec<IssueLink>> {
+        issues::pull_request_links(self, repo, number).await
+    }
+
+    async fn item_kind(&self, repo: &RepoRef, number: u64) -> Result<ItemKind> {
+        issues::item_kind(self, repo, number).await
+    }
+
+    async fn add_issue_comment(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        body: &str,
+    ) -> Result<Comment> {
+        issues::add_issue_comment(self, repo, number, body).await
+    }
+
+    async fn close_issue(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        reason: Option<CloseReason>,
+    ) -> Result<Issue> {
+        issues::set_issue_state(self, repo, number, "closed", reason).await
+    }
+
+    async fn reopen_issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        issues::set_issue_state(self, repo, number, "open", None).await
+    }
+
+    async fn set_issue_assignees(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        users: &[User],
+    ) -> Result<Issue> {
+        issues::set_issue_assignees(self, repo, number, users).await
+    }
+
+    async fn set_issue_labels(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        labels: &[String],
+    ) -> Result<Issue> {
+        issues::set_issue_labels(self, repo, number, labels).await
+    }
+
     // Kept defaults: `set_resolved` (web route only [F3]; the v17.0.1 spec
-    // has no resolve endpoint), `set_viewed` (web route only [F5]) and
-    // `apply_suggestions` (`ApplyLocally` [F4]).
+    // has no resolve endpoint), `set_viewed` (web route only [F5]),
+    // `apply_suggestions` (`ApplyLocally` [F4]) and `reply_issue_thread`
+    // (issue comments are flat).
 }
 
 impl Forgejo {

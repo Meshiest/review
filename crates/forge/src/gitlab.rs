@@ -41,6 +41,7 @@
 //!   summary: it takes the verdict and the system note is dropped.
 //!
 //! Writes are in `writes`: a pending review is the viewer's draft notes.
+//! Issues are in `issues`: REST, and GraphQL for the work item hierarchy.
 //!
 //! Ids: a merge request's [`PullRequestId`] is its global id
 //! (`gid://gitlab/MergeRequest/<id>`, what GraphQL writes take); a thread id
@@ -74,10 +75,12 @@ use crate::model::{
     PendingComment, PendingReview, PullRequestPulse, Review, ReviewId, Suggestion, SuggestionId,
     Verdict,
 };
+use crate::model::{CloseReason, Issue, IssueLink, IssueNumber, IssueSection};
 use crate::people::PickerCache;
 use crate::stack::stack_by_base_branch;
 
 mod ci;
+mod issues;
 mod lifecycle;
 mod people;
 mod writes;
@@ -734,7 +737,80 @@ impl Forge for GitLab {
         lifecycle::set_draft(self, repo, number, draft).await
     }
 
-    // Kept default: `set_viewed` (no API [L4], viewed state is local).
+    async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
+        issues::issue_inbox(self, section).await
+    }
+
+    async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        issues::issue(self, repo, number).await
+    }
+
+    async fn issue_threads(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<Thread>> {
+        issues::issue_threads(self, repo, number).await
+    }
+
+    async fn issue_links(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<IssueLink>> {
+        issues::issue_links(self, repo, number).await
+    }
+
+    async fn pull_request_links(&self, repo: &RepoRef, number: PrNumber) -> Result<Vec<IssueLink>> {
+        issues::pull_request_links(self, repo, number).await
+    }
+
+    async fn add_issue_comment(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        body: &str,
+    ) -> Result<Comment> {
+        issues::add_issue_comment(self, repo, number, body).await
+    }
+
+    async fn reply_issue_thread(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        thread: &ThreadId,
+        body: &str,
+    ) -> Result<Comment> {
+        issues::reply_issue_thread(self, repo, number, thread, body).await
+    }
+
+    /// GitLab records no reason; `reason` is not sent.
+    async fn close_issue(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        reason: Option<CloseReason>,
+    ) -> Result<Issue> {
+        let _ = reason;
+        issues::set_issue_state(self, repo, number, "close").await
+    }
+
+    async fn reopen_issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        issues::set_issue_state(self, repo, number, "reopen").await
+    }
+
+    async fn set_issue_assignees(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        users: &[User],
+    ) -> Result<Issue> {
+        issues::set_issue_assignees(self, repo, number, users).await
+    }
+
+    async fn set_issue_labels(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        labels: &[String],
+    ) -> Result<Issue> {
+        issues::set_issue_labels(self, repo, number, labels).await
+    }
+
+    // Kept default: `set_viewed` (no API [L4], viewed state is local), and
+    // `item_kind` (issues and merge requests are numbered apart).
 }
 
 // ---------------------------------------------------------------------------

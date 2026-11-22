@@ -107,7 +107,7 @@ impl GitLab {
     }
 
     /// Sends a write and decodes the JSON it answers with.
-    async fn write<T: DeserializeOwned>(
+    pub(super) async fn write<T: DeserializeOwned>(
         &self,
         method: Method,
         path: &str,

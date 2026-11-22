@@ -384,6 +384,16 @@ pub(super) async fn add_comment(
     number: PrNumber,
     body: &str,
 ) -> Result<Comment> {
+    comment_on(forgejo, repo, number.0, body).await
+}
+
+/// A conversation comment on issue or pull request `index`.
+pub(super) async fn comment_on(
+    forgejo: &Forgejo,
+    repo: &RepoRef,
+    index: u64,
+    body: &str,
+) -> Result<Comment> {
     let created: ApiIssueComment = forgejo
         .api
         .write_json(
@@ -392,7 +402,7 @@ pub(super) async fn add_comment(
                 &repo.owner,
                 &repo.name,
                 "issues",
-                &number.to_string(),
+                &index.to_string(),
                 "comments",
             ],
             json!({"body": body}),

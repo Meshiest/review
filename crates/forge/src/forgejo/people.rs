@@ -10,7 +10,7 @@
 //! - Labels: `POST .../issues/{i}/labels` with names, and `DELETE
 //!   .../issues/{i}/labels/{id}`, whose id comes from the repository's list.
 //!
-//! Each write ends with a `pull_request` read for the answer.
+//! Each write ends with a `pull_request` (or issue) read for the answer.
 
 use serde_json::{Value, json};
 
@@ -142,20 +142,9 @@ pub(super) async fn set_assignees(
     users: &[User],
 ) -> Result<PullRequest> {
     let current = Forge::pull_request(forgejo, repo, number).await?;
-    let (add, remove) = plan_users(&current.assignees, users);
-    if add.is_empty() && remove.is_empty() {
+    if !apply_assignees(forgejo, repo, number.0, &current.assignees, users).await? {
         return Ok(current);
     }
-    let logins: Vec<&str> = users.iter().map(|user| user.login.as_str()).collect();
-    let n = number.to_string();
-    forgejo
-        .api
-        .write(
-            Method::Patch,
-            &["repos", &repo.owner, &repo.name, "issues", &n],
-            Some(json!({"assignees": logins})),
-        )
-        .await?;
     Forge::pull_request(forgejo, repo, number).await
 }
 
@@ -165,18 +154,70 @@ pub(super) async fn set_labels(
     number: PrNumber,
     labels: &[String],
 ) -> Result<PullRequest> {
-    let wanted = forgejo
+    let wanted = resolve_labels(forgejo, repo, labels).await?;
+    let current = Forge::pull_request(forgejo, repo, number).await?;
+    if !apply_labels(forgejo, repo, number.0, &current.labels, &wanted).await? {
+        return Ok(current);
+    }
+    Forge::pull_request(forgejo, repo, number).await
+}
+
+/// Makes `users` the assignees of issue or pull request `index` (both are
+/// `PATCH .../issues/{i}`), from `current`. False when nothing changed.
+pub(super) async fn apply_assignees(
+    forgejo: &Forgejo,
+    repo: &RepoRef,
+    index: u64,
+    current: &[User],
+    users: &[User],
+) -> Result<bool> {
+    let (add, remove) = plan_users(current, users);
+    if add.is_empty() && remove.is_empty() {
+        return Ok(false);
+    }
+    let logins: Vec<&str> = users.iter().map(|user| user.login.as_str()).collect();
+    let n = index.to_string();
+    forgejo
+        .api
+        .write(
+            Method::Patch,
+            &["repos", &repo.owner, &repo.name, "issues", &n],
+            Some(json!({"assignees": logins})),
+        )
+        .await?;
+    Ok(true)
+}
+
+/// `labels` as the repository spells them; a name it lacks is
+/// [`crate::Error::NotFound`], checked before anything is read or sent.
+pub(super) async fn resolve_labels(
+    forgejo: &Forgejo,
+    repo: &RepoRef,
+    labels: &[String],
+) -> Result<Vec<String>> {
+    forgejo
         .picker
         .resolve_labels(forgejo.api.http.now(), repo, labels, || {
             fetch_labels(forgejo, repo)
         })
-        .await?;
-    let current = Forge::pull_request(forgejo, repo, number).await?;
-    let (add, remove) = plan_labels(&current.labels, &wanted);
+        .await
+}
+
+/// Makes `wanted` (from [`resolve_labels`]) the labels of issue or pull
+/// request `index` (both are `.../issues/{i}/labels`), from `current`.
+/// False when nothing changed.
+pub(super) async fn apply_labels(
+    forgejo: &Forgejo,
+    repo: &RepoRef,
+    index: u64,
+    current: &[Label],
+    wanted: &[String],
+) -> Result<bool> {
+    let (add, remove) = plan_labels(current, wanted);
     if add.is_empty() && remove.is_empty() {
-        return Ok(current);
+        return Ok(false);
     }
-    let n = number.to_string();
+    let n = index.to_string();
     if !add.is_empty() {
         forgejo
             .api
@@ -212,7 +253,7 @@ pub(super) async fn set_labels(
                 .await?;
         }
     }
-    Forge::pull_request(forgejo, repo, number).await
+    Ok(true)
 }
 
 #[cfg(test)]

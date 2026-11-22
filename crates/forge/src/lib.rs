@@ -8,6 +8,8 @@
 //! - [`record`]: recording and replaying HTTP for offline tests.
 //! - [`auth`]: tokens from `gh`, `glab` and `fj`.
 //! - [`watch`]: subscriptions to pull requests and CI runs, polled.
+//! - [`refs`]: issue and pull request references in markdown and commit
+//!   messages.
 
 pub mod auth;
 pub mod avatar;
@@ -20,20 +22,22 @@ pub mod github;
 pub mod gitlab;
 pub mod http;
 mod hub;
+mod issues;
 pub mod model;
 mod people;
 pub mod record;
+pub mod refs;
 pub mod sandbox;
 mod stack;
 pub mod watch;
 
 pub use avatar::Avatar;
 pub use capabilities::{
-    Capabilities, ForgejoVersion, ParseVersionError, ReplyMode, ResolveMode, StackSupport,
-    Suggestions, ViewedSync,
+    Capabilities, ClosingSource, ForgejoVersion, LinkKinds, ParseVersionError, ReplyMode,
+    ResolveMode, StackSupport, Suggestions, ViewedSync,
 };
 pub use error::{Error, Result};
-pub use forge::{Forge, INBOX_LIMIT};
+pub use forge::{DESCRIPTION_REFERENCE_LIMIT, Forge, INBOX_LIMIT};
 pub use hub::{ForgeConfig, ForgeHub, Pending, Request, Response, WatchHandle};
 pub use people::COLLABORATOR_LIMIT;
 pub use stack::stack_by_base_branch;

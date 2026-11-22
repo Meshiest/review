@@ -1204,3 +1204,197 @@ pub struct Snapshot {
     pub threads: Vec<Thread>,
     pub checks: Vec<CheckRun>,
 }
+
+// ---- issues ----------------------------------------------------------------
+
+opaque_id! {
+    /// An issue's own id: a GitHub node id (`I_kw...`), a GitLab global id
+    /// (`gid://gitlab/Issue/1`), a Forgejo numeric id.
+    IssueId;
+}
+
+/// The number people use for an issue: GitHub and Forgejo `number` (shared
+/// with pull requests), GitLab `iid` (a sequence of its own, apart from
+/// merge requests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct IssueNumber(pub u64);
+
+impl fmt::Display for IssueNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+/// Why an issue was closed, where the forge records it (GitHub
+/// `stateReason`; GitLab and Forgejo have none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    Completed,
+    NotPlanned,
+    /// Closed as a duplicate of another issue. Read only: marking one needs
+    /// the issue it duplicates.
+    Duplicate,
+}
+
+/// An issue, with the fields its conversation shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub id: IssueId,
+    pub repo: RepoRef,
+    pub number: IssueNumber,
+    pub title: String,
+    /// Description, markdown.
+    pub body: String,
+    pub author: User,
+    pub state: IssueState,
+    /// Set on a closed issue when the forge says why.
+    #[serde(default)]
+    pub close_reason: Option<CloseReason>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    #[serde(default)]
+    pub closed_at: Option<Timestamp>,
+    pub labels: Vec<Label>,
+    /// In the forge's order.
+    pub assignees: Vec<User>,
+    #[serde(default)]
+    pub milestone: Option<Milestone>,
+    /// Conversation comments as the forge counts them (GitHub
+    /// `comments.totalCount`, GitLab `user_notes_count`, Forgejo
+    /// `comments`). `None` when the source did not report it.
+    #[serde(default)]
+    pub comment_count: Option<u32>,
+    pub web_url: String,
+}
+
+/// Which issues an issue inbox section lists.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueSection {
+    /// Open, assigned to me.
+    AssignedToMe,
+    /// Open, opened by me.
+    CreatedByMe,
+    /// Open, mentioning me (where [`crate::Capabilities::issue_mentions`]).
+    Mentioned,
+    /// Open issues in one repository, anyone's.
+    OpenInRepo(RepoRef),
+    /// A forge-specific query, passed through:
+    /// - GitHub: search syntax, `is:issue` is added (`is:open label:bug`).
+    /// - GitLab: query parameters of `GET /issues` (`scope=all&state=opened`).
+    /// - Forgejo: query parameters of `GET /repos/issues/search`
+    ///   (`state=open&labels=bug`), `type=issues` is added.
+    Query(String),
+}
+
+/// Whether a number names an issue or a pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    Issue,
+    /// A pull request, or a GitLab merge request.
+    PullRequest,
+}
+
+/// An issue or a pull request, by repository and number.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ItemRef {
+    pub repo: RepoRef,
+    pub kind: ItemKind,
+    pub number: u64,
+}
+
+impl ItemRef {
+    #[must_use]
+    pub fn issue_number(&self) -> Option<IssueNumber> {
+        (self.kind == ItemKind::Issue).then_some(IssueNumber(self.number))
+    }
+
+    #[must_use]
+    pub fn pr_number(&self) -> Option<PrNumber> {
+        (self.kind == ItemKind::PullRequest).then_some(PrNumber(self.number))
+    }
+}
+
+/// The state of a linked issue or pull request; an issue is only ever
+/// `Open` or `Closed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+impl From<IssueState> for ItemState {
+    fn from(state: IssueState) -> Self {
+        match state {
+            IssueState::Open => Self::Open,
+            IssueState::Closed => Self::Closed,
+        }
+    }
+}
+
+impl From<PrState> for ItemState {
+    fn from(state: PrState) -> Self {
+        match state {
+            PrState::Draft => Self::Draft,
+            PrState::Open => Self::Open,
+            PrState::Merged => Self::Merged,
+            PrState::Closed => Self::Closed,
+        }
+    }
+}
+
+/// The far end of a link, with what a row shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LinkedItem {
+    pub item: ItemRef,
+    pub title: String,
+    pub state: ItemState,
+    pub web_url: Option<String>,
+}
+
+/// How the issue (or pull request) asked about relates to a linked item,
+/// read from its side: `BlockedBy` means "this one is blocked by the
+/// target".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueLinkKind {
+    /// The target is this issue's parent (GitHub sub-issues, GitLab work
+    /// item hierarchy).
+    Parent,
+    /// The target is one of this issue's children.
+    Child,
+    /// This one blocks the target.
+    Blocks,
+    /// This one is blocked by the target (GitHub `blockedBy`, GitLab
+    /// `is_blocked_by`, Forgejo dependencies).
+    BlockedBy,
+    /// GitLab `relates_to`.
+    Relates,
+    /// This pull request closes the target issue when it merges.
+    Closes,
+    /// The target pull request closes this issue when it merges.
+    ClosedBy,
+    /// The target refers to this one (in its description, a comment or a
+    /// commit message), or this pull request refers to the target, without
+    /// closing it.
+    Mentioned,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IssueLink {
+    pub kind: IssueLinkKind,
+    pub target: LinkedItem,
+}

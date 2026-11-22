@@ -21,6 +21,7 @@
 //!   base-branch rule over `OpenPullRequests`.
 //! - `PullRequestFiles` [G4]: `files{path viewerViewedState}`.
 //! - Writes: the mutations listed in `writes`.
+//! - Issues: the operations listed in `issues`.
 //!
 //! Connections are fetched in pages sized so that one request stays well
 //! under GitHub's node limit; a connection that has more gets follow-up
@@ -39,6 +40,7 @@ use crate::capabilities::Capabilities;
 use crate::error::{Error, Result};
 use crate::forge::{Forge, INBOX_LIMIT};
 use crate::http::{HttpClient, Url};
+use crate::issues::KindCache;
 use crate::model::{
     AccountKind, Anchor, BranchRef, CheckRun, CheckRunId, CheckStep, CiState, Comment, CommentId,
     DiffStat, ForgeKind, InboxSection, JobId, Label, LineRef, Milestone, Position, PrNumber,
@@ -50,6 +52,7 @@ use crate::model::{
     CiDetail, CiJob, CiRun, LogChunk, MergeOptions, MergeSettings, Mergeability, NewComment,
     PendingComment, PendingReview, PullRequestPulse, Review, Verdict,
 };
+use crate::model::{CloseReason, Issue, IssueId, IssueLink, IssueNumber, IssueSection, ItemKind};
 use crate::people::PickerCache;
 use crate::stack::stack_by_base_branch;
 
@@ -191,9 +194,12 @@ macro_rules! on_pull_request_page {
 }
 
 mod ci;
+mod issues;
 mod lifecycle;
 mod people;
 mod writes;
+
+pub use issues::issue_query;
 
 const VIEWER: &str = "query Viewer{viewer{__typename login name avatarUrl id}}";
 
@@ -319,6 +325,10 @@ pub struct GitHub {
     rest: Url,
     /// Pull request node ids, which mutations address.
     node_ids: Mutex<HashMap<(RepoRef, PrNumber), PullRequestId>>,
+    /// Issue node ids, likewise.
+    issue_ids: Mutex<HashMap<(RepoRef, IssueNumber), IssueId>>,
+    /// Which numbers are issues and which pull requests.
+    kinds: KindCache,
     /// The collaborator and label lists behind the pickers.
     picker: PickerCache,
 }
@@ -350,6 +360,8 @@ impl GitHub {
             rest: parse(&rest)?,
             http,
             node_ids: Mutex::default(),
+            issue_ids: Mutex::default(),
+            kinds: KindCache::default(),
             picker: PickerCache::default(),
         })
     }
@@ -1018,6 +1030,70 @@ impl Forge for GitHub {
     async fn ci_states(&self, repo: &RepoRef, numbers: &[PrNumber]) -> Result<Vec<CiState>> {
         GitHub::ci_states(self, repo, numbers).await
     }
+
+    async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
+        issues::issue_inbox(self, section).await
+    }
+
+    async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        issues::issue(self, repo, number).await
+    }
+
+    async fn issue_threads(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<Thread>> {
+        issues::issue_threads(self, repo, number).await
+    }
+
+    async fn issue_links(&self, repo: &RepoRef, number: IssueNumber) -> Result<Vec<IssueLink>> {
+        issues::issue_links(self, repo, number).await
+    }
+
+    async fn pull_request_links(&self, repo: &RepoRef, number: PrNumber) -> Result<Vec<IssueLink>> {
+        issues::pull_request_links(self, repo, number).await
+    }
+
+    async fn item_kind(&self, repo: &RepoRef, number: u64) -> Result<ItemKind> {
+        issues::item_kind(self, repo, number).await
+    }
+
+    async fn add_issue_comment(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        body: &str,
+    ) -> Result<Comment> {
+        issues::add_issue_comment(self, repo, number, body).await
+    }
+
+    async fn close_issue(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        reason: Option<CloseReason>,
+    ) -> Result<Issue> {
+        issues::close_issue(self, repo, number, reason).await
+    }
+
+    async fn reopen_issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
+        issues::reopen_issue(self, repo, number).await
+    }
+
+    async fn set_issue_assignees(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        users: &[User],
+    ) -> Result<Issue> {
+        issues::set_issue_assignees(self, repo, number, users).await
+    }
+
+    async fn set_issue_labels(
+        &self,
+        repo: &RepoRef,
+        number: IssueNumber,
+        labels: &[String],
+    ) -> Result<Issue> {
+        issues::set_issue_labels(self, repo, number, labels).await
+    }
 }
 
 fn variables(repo: &RepoRef, number: PrNumber) -> Value {
@@ -1094,11 +1170,17 @@ struct RepoEnvelope<N> {
 struct RepoNode<N> {
     pull_request: Option<N>,
     pull_requests: Option<Connection<N>>,
+    issue: Option<N>,
+    issue_or_pull_request: Option<N>,
 }
 
 impl<N> RepoEnvelope<N> {
     fn pull_request(self) -> Option<N> {
         self.repository?.pull_request
+    }
+
+    fn issue(self) -> Option<N> {
+        self.repository?.issue
     }
 
     fn into_pull_request(self, repo: &RepoRef, number: PrNumber) -> Result<N> {
@@ -1825,20 +1907,7 @@ fn map_threads(
         });
     }
     for node in comments {
-        out.push(conversation_thread(
-            &node.id,
-            Comment {
-                id: CommentId::new(&node.id),
-                author: user(node.author),
-                body: node.body,
-                created_at: node.created_at,
-                edited_at: node.last_edited_at,
-                web_url: node.url,
-                review: None,
-                verdict: None,
-                suggestions: Vec::new(),
-            },
-        ));
+        out.push(conversation_thread(issue_comment(node)));
     }
     for node in reviews {
         // A verdict is a timeline row even without text; an empty COMMENTED
@@ -1853,28 +1922,41 @@ fn map_threads(
         if !keep {
             continue;
         }
-        out.push(conversation_thread(
-            &node.id,
-            Comment {
-                id: CommentId::new(&node.id),
-                author: user(node.author),
-                body: node.body,
-                created_at: node.created_at,
-                edited_at: node.last_edited_at,
-                web_url: node.url,
-                review: Some(ReviewId::new(&node.id)),
-                verdict: Some(review_state(node.state)),
-                suggestions: Vec::new(),
-            },
-        ));
+        out.push(conversation_thread(Comment {
+            id: CommentId::new(&node.id),
+            author: user(node.author),
+            body: node.body,
+            created_at: node.created_at,
+            edited_at: node.last_edited_at,
+            web_url: node.url,
+            review: Some(ReviewId::new(&node.id)),
+            verdict: Some(review_state(node.state)),
+            suggestions: Vec::new(),
+        }));
     }
     out.sort_by_key(|thread| thread.comments[0].created_at);
     out
 }
 
-fn conversation_thread(id: &str, comment: Comment) -> Thread {
+/// A conversation comment of an issue or a pull request.
+fn issue_comment(node: IssueCommentNode) -> Comment {
+    Comment {
+        id: CommentId::new(node.id),
+        author: user(node.author),
+        body: node.body,
+        created_at: node.created_at,
+        edited_at: node.last_edited_at,
+        web_url: node.url,
+        review: None,
+        verdict: None,
+        suggestions: Vec::new(),
+    }
+}
+
+/// A thread of one conversation comment, named after it.
+fn conversation_thread(comment: Comment) -> Thread {
     Thread {
-        id: ThreadId::new(id),
+        id: ThreadId::new(comment.id.as_str()),
         anchor: None,
         resolution: Resolution::NotResolvable,
         outdated: false,

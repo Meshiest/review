@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use forge::model::{
-    CheckRun, ForgeKind, InboxSection, JobId, MergeMethod, MergeOptions, PrNumber, PullRequest,
-    RepoRef, Sha, Stack, SuggestionId, Thread, User,
+    CheckRun, CloseReason, ForgeKind, InboxSection, IssueNumber, IssueSection, JobId, MergeMethod,
+    MergeOptions, PrNumber, PullRequest, RepoRef, Sha, Stack, SuggestionId, Thread, ThreadId, User,
 };
 use forge::watch::{WatchEvent, WatchTarget};
 use forge::{Capabilities, Error, Forge, ForgeHub, Request, Response, Result};
@@ -185,6 +185,32 @@ fn lifecycle_requests_a_backend_lacks_are_unsupported() {
         Request::Close(repo.clone(), n),
         Request::Reopen(repo.clone(), n),
         Request::SetDraft(repo.clone(), n, true),
+    ] {
+        let err = wait(hub.request("github.com", request.clone())).unwrap_err();
+        assert!(
+            matches!(err, Error::Unsupported { .. }),
+            "{request:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn issue_requests_a_backend_lacks_are_unsupported() {
+    let hub = hub().hub;
+    let (repo, n) = (common::repo(), IssueNumber(9));
+    for request in [
+        Request::IssueInbox(IssueSection::AssignedToMe),
+        Request::Issue(repo.clone(), n),
+        Request::IssueThreads(repo.clone(), n),
+        Request::IssueLinks(repo.clone(), n),
+        Request::PullRequestLinks(repo.clone(), PrNumber(1)),
+        Request::ItemKind(repo.clone(), 9),
+        Request::AddIssueComment(repo.clone(), n, "hi".to_owned()),
+        Request::ReplyIssueThread(repo.clone(), n, ThreadId::new("t"), "hi".to_owned()),
+        Request::CloseIssue(repo.clone(), n, Some(CloseReason::Completed)),
+        Request::ReopenIssue(repo.clone(), n),
+        Request::SetIssueAssignees(repo.clone(), n, vec![User::new("cora")]),
+        Request::SetIssueLabels(repo.clone(), n, vec!["bug".to_owned()]),
     ] {
         let err = wait(hub.request("github.com", request.clone())).unwrap_err();
         assert!(
