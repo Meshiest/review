@@ -16,6 +16,7 @@ use theme::Theme;
 use crate::model::relative_time;
 use crate::session::{ForgeState, ForgeStatus, InboxRefresh, Session};
 use crate::sidebar::Sidebar;
+use crate::ui::spinner::SpinnerSlots;
 
 /// The inbox panel's own key context, beside the sidebar's.
 pub const INBOX_KEYS: &str = "Inbox";
@@ -91,43 +92,59 @@ impl Sidebar {
         }
         let running = session.inbox_refresh.running;
         let tip = tooltip_text(session);
-        let c = &t.colors;
-        let hover = c.hover;
-        let icon = if running {
-            self.inbox.refresh_slots.clear();
-            self.inbox
-                .refresh_slots
-                .slot(13.0, c.text_muted)
-                .into_any_element()
-        } else {
-            Icon::new(IconName::RefreshCw)
-                .size(px(13.0))
-                .text_color(c.text_muted)
-                .into_any_element()
-        };
-        Some(
-            div()
-                .id("inbox-refresh")
-                .debug_selector(|| "inbox-refresh".into())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .size(px(18.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(t.radius.sm)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                    refresh(cx);
-                })
-                .when(running, |el| el.bg(c.selected))
-                .child(icon)
-                .into_any_element(),
-        )
+        Some(button(
+            "inbox-refresh",
+            running,
+            tip,
+            &self.inbox.refresh_slots,
+            t,
+            refresh,
+        ))
     }
+}
+
+/// A tab's refresh button: the refresh icon, a spinner in `slots` while
+/// `running`, and `tip` on hover. A click runs `on_click` and leaves the
+/// tab alone.
+pub(crate) fn button(
+    id: &'static str,
+    running: bool,
+    tip: String,
+    slots: &SpinnerSlots,
+    t: &Theme,
+    on_click: fn(&mut App),
+) -> AnyElement {
+    let c = &t.colors;
+    let hover = c.hover;
+    let icon = if running {
+        slots.clear();
+        slots.slot(13.0, c.text_muted).into_any_element()
+    } else {
+        Icon::new(IconName::RefreshCw)
+            .size(px(13.0))
+            .text_color(c.text_muted)
+            .into_any_element()
+    };
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .size(px(18.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(t.radius.sm)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            on_click(cx);
+        })
+        .when(running, |el| el.bg(c.selected))
+        .child(icon)
+        .into_any_element()
 }
 
 #[cfg(test)]

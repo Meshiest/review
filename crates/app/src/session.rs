@@ -788,8 +788,19 @@ impl Session {
     /// the repositories and pull requests the app knows on the same host.
     pub fn ref_context(&self, key: &PrKey) -> Option<crate::references::RefContext> {
         let open = self.pr(key)?;
-        let host = &key.repo.host;
-        let mut ctx = crate::references::RefContext::new(open.pr.forge, key.repo.clone());
+        Some(self.ref_context_on(open.pr.forge, &key.repo))
+    }
+
+    /// What references in a text of `repo` (on a `forge`) may point at: the
+    /// repository, and the repositories and pull requests the app knows on
+    /// the same host.
+    pub fn ref_context_on(
+        &self,
+        forge: ForgeKind,
+        repo: &RepoRef,
+    ) -> crate::references::RefContext {
+        let host = &repo.host;
+        let mut ctx = crate::references::RefContext::new(forge, repo.clone());
         let keys = self
             .prs
             .iter()
@@ -812,7 +823,7 @@ impl Session {
                     .map(|repo| repo.path().to_lowercase()),
             );
         }
-        Some(ctx)
+        ctx
     }
 
     /// The pull request in the preview tab.

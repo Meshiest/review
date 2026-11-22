@@ -26,7 +26,7 @@ use gpui_kit::component::{Icon, dock::Panel, h_flex, scroll::ScrollableElement a
 use scroll::HandleAutoscroll;
 use theme::Theme;
 
-mod find;
+pub(crate) mod find;
 mod footer;
 pub mod job_menu;
 pub mod pipelines;
@@ -439,43 +439,9 @@ impl ConversationPanel {
         .into_any_element()
     }
 
-    /// An author's avatar, name and how long ago they wrote.
-    fn byline(comment: &Comment, t: &Theme, cx: &App) -> gpui::Div {
-        let c = &t.colors;
-        h_flex()
-            .gap(px(8.0))
-            .items_center()
-            .child(ui::avatar(
-                cx,
-                &open_host(cx),
-                &comment.author,
-                ui::avatar::CARD,
-            ))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .child(comment.author.login.clone()),
-            )
-            .child(div().small(t).text_color(c.text_muted).child(ago(comment)))
-    }
-
     fn comment(&mut self, comment: &Comment, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let body = self.markdown(comment.id.as_str(), &comment.body, t, cx);
-        ui::card(cx)
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .p(px(10.0))
-            .child(Self::byline(comment, t, cx))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .pl(px(ui::avatar::CARD + 8.0))
-                    .child(body),
-            )
-            .into_any_element()
+        comment_card(comment, &open_host(cx), body, t, cx).into_any_element()
     }
 
     /// A review verdict: a tinted circle with the verdict's icon and a line
@@ -777,7 +743,7 @@ impl ConversationPanel {
                     .debug_selector(move || selector)
                     .gap(px(4.0))
                     .pt(px(8.0))
-                    .child(Self::byline(comment, t, cx))
+                    .child(byline(comment, &open_host(cx), t, cx))
                     .child(
                         v_flex()
                             .w_full()
@@ -958,14 +924,7 @@ impl Render for ConversationPanel {
             .border_b_1()
             .border_color(c.border)
             .child(meta)
-            .child(
-                div()
-                    .display(&t)
-                    .text_size(px(18.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text)
-                    .child(pr.title.clone()),
-            )
+            .child(title_text(pr.title.clone(), &t))
             .children(commit_list)
             .child(self.actions.clone());
 
@@ -1016,24 +975,15 @@ impl Render for ConversationPanel {
             move |option| *option == style,
             |option, _, cx| Self::set_thread_style(*option, cx),
         );
-        let timeline_header = h_flex()
-            .pt(px(4.0))
-            .gap(px(8.0))
-            .items_center()
-            .small(&t)
-            .text_color(c.text_muted)
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text_secondary)
-                    .child("Activity"),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(format!(
+        let timeline_header = activity_header(
+            format!(
                 "{} entries, {inline} inline thread{}",
                 entries.len(),
                 if inline == 1 { "" } else { "s" }
-            )))
-            .child(style_toggle);
+            ),
+            &t,
+        )
+        .child(style_toggle);
 
         let body = v_flex()
             .flex_1()
@@ -1176,6 +1126,74 @@ impl Render for ConversationPanel {
             .child(title_block)
             .child(content)
     }
+}
+
+/// An author's avatar (from `host`), name and how long ago they wrote.
+pub(crate) fn byline(comment: &Comment, host: &str, t: &Theme, cx: &App) -> gpui::Div {
+    let c = &t.colors;
+    h_flex()
+        .gap(px(8.0))
+        .items_center()
+        .child(ui::avatar(cx, host, &comment.author, ui::avatar::CARD))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.text)
+                .child(comment.author.login.clone()),
+        )
+        .child(div().small(t).text_color(c.text_muted).child(ago(comment)))
+}
+
+/// A conversation comment: a card with its byline, and its `body` under
+/// the name.
+pub(crate) fn comment_card(
+    comment: &Comment,
+    host: &str,
+    body: AnyElement,
+    t: &Theme,
+    cx: &App,
+) -> gpui::Div {
+    ui::card(cx)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .p(px(10.0))
+        .child(byline(comment, host, t, cx))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .pl(px(ui::avatar::CARD + 8.0))
+                .child(body),
+        )
+}
+
+/// The title under a conversation's meta row.
+pub(crate) fn title_text(title: impl Into<SharedString>, t: &Theme) -> gpui::Div {
+    div()
+        .display(t)
+        .text_size(px(18.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.colors.text)
+        .child(title.into())
+}
+
+/// The "Activity" line over a timeline, with what it holds.
+pub(crate) fn activity_header(summary: String, t: &Theme) -> gpui::Div {
+    let c = &t.colors;
+    h_flex()
+        .pt(px(4.0))
+        .gap(px(8.0))
+        .items_center()
+        .small(t)
+        .text_color(c.text_muted)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.text_secondary)
+                .child("Activity"),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(summary))
 }
 
 /// A suggestion block as the change it proposes: the thread's lines it

@@ -512,9 +512,62 @@ fn unread_rows(inbox: &Inbox, settings: &InboxSettings, cx: &App) -> Option<Hash
     )
 }
 
+/// A section's header row, as the pull request and issue inboxes draw it:
+/// fold chevron, title, and its note (a count, or how its list stands) in
+/// the color of `state`. It takes the fold key; the caller adds the click.
+pub(crate) fn header_row(
+    id: gpui::ElementId,
+    selector: String,
+    title: SharedString,
+    note: String,
+    state: &SectionState,
+    collapsed: bool,
+    t: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let c = &t.colors;
+    let hover = c.hover;
+    let note_color = match state {
+        SectionState::Loading => c.text_faint,
+        SectionState::Failed(_) => c.warn,
+        SectionState::Cached | SectionState::Fresh => c.text_muted,
+    };
+    h_flex()
+        .id(id)
+        .debug_selector(move || selector)
+        .h(px(ROW))
+        .flex_none()
+        .px(px(10.0))
+        .gap(px(6.0))
+        .items_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focusable()
+        .focus_visible(move |s| s.bg(hover))
+        .key_context(FOLD_CONTEXT)
+        .child(
+            Icon::new(if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .size(px(14.0))
+            .text_color(c.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c.text_secondary)
+                .child(title),
+        )
+        .child(div().mono(t).tiny(t).text_color(note_color).child(note))
+}
+
 /// Whether `repo` (as [`repo_id`] names it) passes the inbox filter: its
 /// name contains `filter`, ignoring case. `filter` is already lowercased.
-fn matches_filter(repo: &str, filter: &str) -> bool {
+pub(crate) fn matches_filter(repo: &str, filter: &str) -> bool {
     filter.is_empty() || repo.to_lowercase().contains(filter)
 }
 
@@ -1646,90 +1699,58 @@ impl Sidebar {
 
     /// A section's header: fold chevron, title and count. A click folds it.
     fn section_header(&self, ix: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let c = &t.colors;
         let inbox = self.session.read(cx).inbox.clone();
         let Some(spec) = inbox.sections.get(ix) else {
             return Empty.into_any_element();
         };
         let collapsed = self.section_collapsed(ix).unwrap_or(false);
-        let hover = c.hover;
         let note = self.section_note(ix, cx);
-        let note_color = match &spec.state {
-            SectionState::Loading => c.text_faint,
-            SectionState::Failed(_) => c.warn,
-            SectionState::Cached | SectionState::Fresh => c.text_muted,
-        };
         let hide_drafts = self.section_hides_drafts(ix);
         let items = self.section_menu(ix, cx);
         let removable = RemovableSection::of(spec);
-        let selector = format!("inbox-section-{ix}");
-        h_flex()
-            .id(("section", ix))
-            .debug_selector(move || selector)
-            .h(px(ROW))
-            .flex_none()
-            .px(px(10.0))
-            .gap(px(6.0))
-            .items_center()
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(ix, cx)))
-            .focusable()
-            .focus_visible(move |s| s.bg(hover))
-            .key_context(FOLD_CONTEXT)
-            .on_action(cx.listener(move |this, _: &ToggleFold, _, cx| {
-                this.toggle_section(ix, cx);
-            }))
-            .context_menu(move |mut menu, _, _| {
-                for item in &items {
-                    if !matches!(item, SectionMenuItem::Fold | SectionMenuItem::Unfold) {
-                        menu = menu.separator();
-                    }
-                    let entry = PopupMenuItem::new(item.label());
-                    let removable = removable.clone();
-                    menu = menu.item(match item {
-                        SectionMenuItem::Fold | SectionMenuItem::Unfold => {
-                            entry.on_click(move |_, _, cx| {
-                                Sidebar::global(cx)
-                                    .update(cx, |this, cx| this.toggle_section(ix, cx));
-                            })
-                        }
-                        SectionMenuItem::HideDrafts => {
-                            entry.checked(hide_drafts).on_click(move |_, _, cx| {
-                                Sidebar::global(cx).update(cx, |this, cx| {
-                                    this.set_section_hides_drafts(ix, !hide_drafts, cx);
-                                });
-                            })
-                        }
-                        SectionMenuItem::RemoveFromInbox => entry.on_click(move |_, _, cx| {
-                            if let Some(section) = &removable {
-                                remove_from_inbox(section, cx);
-                            }
-                        }),
-                    });
+        header_row(
+            ("section", ix).into(),
+            format!("inbox-section-{ix}"),
+            spec.title.clone(),
+            note,
+            &spec.state,
+            collapsed,
+            t,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(ix, cx)))
+        .on_action(cx.listener(move |this, _: &ToggleFold, _, cx| {
+            this.toggle_section(ix, cx);
+        }))
+        .context_menu(move |mut menu, _, _| {
+            for item in &items {
+                if !matches!(item, SectionMenuItem::Fold | SectionMenuItem::Unfold) {
+                    menu = menu.separator();
                 }
-                menu
-            })
-            .child(
-                Icon::new(if collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(px(14.0))
-                .text_color(c.text_muted),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.text_secondary)
-                    .child(spec.title.clone()),
-            )
-            .child(div().mono(t).tiny(t).text_color(note_color).child(note))
-            .into_any_element()
+                let entry = PopupMenuItem::new(item.label());
+                let removable = removable.clone();
+                menu = menu.item(match item {
+                    SectionMenuItem::Fold | SectionMenuItem::Unfold => {
+                        entry.on_click(move |_, _, cx| {
+                            Sidebar::global(cx).update(cx, |this, cx| this.toggle_section(ix, cx));
+                        })
+                    }
+                    SectionMenuItem::HideDrafts => {
+                        entry.checked(hide_drafts).on_click(move |_, _, cx| {
+                            Sidebar::global(cx).update(cx, |this, cx| {
+                                this.set_section_hides_drafts(ix, !hide_drafts, cx);
+                            });
+                        })
+                    }
+                    SectionMenuItem::RemoveFromInbox => entry.on_click(move |_, _, cx| {
+                        if let Some(section) = &removable {
+                            remove_from_inbox(section, cx);
+                        }
+                    }),
+                });
+            }
+            menu
+        })
+        .into_any_element()
     }
 
     /// The inbox panel's content: the grouping toggle, the sections and the
