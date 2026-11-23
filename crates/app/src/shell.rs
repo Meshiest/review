@@ -28,16 +28,18 @@ use gpui_kit::component::{
 use diff_view::FrameClock;
 use store::DraftAnchor;
 
-use crate::activity_bar::{self, ShowIssues, ShowMerges, ShowRemotes};
+use crate::activity_bar::{self, ShowIssues, ShowMerges, ShowRemotes, ShowRepos};
 use crate::appearance;
 use crate::commands::{self, Group};
 use crate::issues::panel::IssuePanel;
 use crate::issues::{IssueKey, Issues, IssuesEvent};
 use crate::layout;
 use crate::machines::Machine;
-use crate::model::{ForgeKind, PrKey};
+use crate::model::{ForgeKind, PrKey, RepoRef};
 use crate::palette::{Closed, Item, Mode, Palette};
 use crate::panels::{ConversationPanel, DiffPanel, LogPanel, PanelKind};
+use crate::repos::panel::{RepoPanel, SavedRepo};
+use crate::repos::{Repos, ReposEvent};
 use crate::session::{ForgeState, OpenMode, Session, SessionEvent, ShowPanel, draft_panel};
 use crate::settings_panel::SettingsPanel;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -230,6 +232,16 @@ impl Shell {
                     IssuesEvent::ClosePanel(id) => {
                         this.close_panel(PanelId::from(*id), window, cx);
                     }
+                },
+            )
+            .detach();
+        }
+        if let Some(repos) = Repos::try_global(cx) {
+            cx.subscribe_in(
+                &repos,
+                window,
+                |this: &mut Self, _, event: &ReposEvent, window, cx| match event {
+                    ReposEvent::Show(repo) => this.show_repo(repo, window, cx),
                 },
             )
             .detach();
@@ -523,6 +535,52 @@ impl Shell {
         cx.notify();
     }
 
+    /// Brings `repo`'s tab forward, building it in the group of the last
+    /// tab shown when it has none.
+    fn show_repo(&mut self, repo: &RepoRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repos) = Repos::try_global(cx) else {
+            return;
+        };
+        let existing = repos
+            .read(cx)
+            .panel_of(repo)
+            .map(PanelId::from)
+            .filter(|id| self.dock.read(cx).panel(*id).is_some());
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let saved = SavedRepo {
+                    repo: repo.clone(),
+                    kind: crate::repos::Kind::default(),
+                    state: forge::model::ListState::default(),
+                };
+                let handle = tab_handle(RepoPanel::new(saved, window, cx));
+                let id = handle.panel_id(cx);
+                let main = self
+                    .last_pr_panel
+                    .and_then(|panel| self.place_of(panel, cx));
+                self.dock.update(cx, |dock, cx| {
+                    dock.add_panel_view(handle, DockPlacement::Center, None, window, cx);
+                });
+                if let Some((node, _)) = main {
+                    let target = InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: true,
+                    };
+                    self.dock
+                        .update(cx, |dock, cx| dock.move_panel(id, target, window, cx));
+                }
+                id
+            }
+        };
+        self.dock
+            .update(cx, |dock, cx| dock.select_panel(id, window, cx));
+        self.last_shown = Some(id);
+        self.last_pr_panel = Some(id);
+        cx.notify();
+    }
+
     /// The main area's tab group holding `panel`, and its index there.
     fn place_of(&self, panel: PanelId, cx: &App) -> Option<(NodeId, usize)> {
         let place = tab_menu::place_of(self.dock.read(cx), panel)?;
@@ -652,6 +710,8 @@ impl Shell {
             } else if let Ok(panel) = view.clone().downcast::<SettingsPanel>() {
                 dock.remove_panel(panel, window, cx);
             } else if let Ok(panel) = view.clone().downcast::<IssuePanel>() {
+                dock.remove_panel(panel, window, cx);
+            } else if let Ok(panel) = view.clone().downcast::<RepoPanel>() {
                 dock.remove_panel(panel, window, cx);
             } else if let Ok(panel) = view.downcast::<TerminalPanel>() {
                 dock.remove_panel(panel, window, cx);
@@ -1432,9 +1492,11 @@ impl Shell {
     fn sidebar_focus(&self, cx: &App) -> FocusHandle {
         match self.view {
             View::Merges => self.sidebar.focus_handle(cx),
-            View::Issues | View::Remotes => sidebar_panels::sidebar_sections(self.dock.read(cx))
-                .first()
-                .map_or_else(|| self.focus.clone(), |panel| panel.focus_handle(cx)),
+            View::Issues | View::Repos | View::Remotes => {
+                sidebar_panels::sidebar_sections(self.dock.read(cx))
+                    .first()
+                    .map_or_else(|| self.focus.clone(), |panel| panel.focus_handle(cx))
+            }
         }
     }
 
@@ -1938,6 +2000,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ShowIssues, window, cx| {
                 this.show_view(View::Issues, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowRepos, window, cx| {
+                this.show_view(View::Repos, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowRemotes, window, cx| {
                 this.show_view(View::Remotes, window, cx);

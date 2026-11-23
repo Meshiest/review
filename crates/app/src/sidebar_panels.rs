@@ -79,6 +79,9 @@ pub enum Section {
     Repos,
     /// The issue inbox.
     Issues,
+    /// Every repository the app knows of, each opening its tab (the Repos
+    /// view; [`Self::Repos`] is the inbox's filter by repository).
+    Repositories,
     /// The workspaces "Review with agent" runs in.
     Workspaces,
     /// This PC and the SSH config's hosts, with their terminals.
@@ -86,13 +89,14 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Inbox,
         Self::Stack,
         Self::Threads,
         Self::Files,
         Self::Repos,
         Self::Issues,
+        Self::Repositories,
         Self::Workspaces,
         Self::Hosts,
     ];
@@ -107,6 +111,7 @@ impl Section {
             Self::Files => "Files",
             Self::Repos => "Repos",
             Self::Issues => "Issues",
+            Self::Repositories => "Repositories",
             Self::Workspaces => "Workspaces",
             Self::Hosts => "SSH remotes",
         }
@@ -124,6 +129,7 @@ impl Section {
         match self {
             Self::Workspaces | Self::Hosts => View::Remotes,
             Self::Issues => View::Issues,
+            Self::Repositories => View::Repos,
             _ => View::Merges,
         }
     }
@@ -137,7 +143,7 @@ impl Section {
             Self::Threads => (Some(THREADS_HEIGHT), false),
             Self::Files => (None, false),
             Self::Repos => (Some(FOLDED_MIN), true),
-            Self::Issues => (None, false),
+            Self::Issues | Self::Repositories => (None, false),
             Self::Workspaces => (Some(WORKSPACES_HEIGHT), false),
             Self::Hosts => (None, false),
         }
@@ -153,12 +159,14 @@ pub enum View {
     Merges,
     /// The issue inbox.
     Issues,
+    /// The repositories, each opening a tab that browses it.
+    Repos,
     /// The workspaces and the machines terminals open on.
     Remotes,
 }
 
 impl View {
-    pub const ALL: [Self; 3] = [Self::Merges, Self::Issues, Self::Remotes];
+    pub const ALL: [Self; 4] = [Self::Merges, Self::Issues, Self::Repos, Self::Remotes];
 
     /// Its name, which the saved layouts key it by.
     #[must_use]
@@ -166,6 +174,7 @@ impl View {
         match self {
             Self::Merges => "Merges",
             Self::Issues => "Issues",
+            Self::Repos => "Repos",
             Self::Remotes => "Remotes",
         }
     }
@@ -187,6 +196,7 @@ impl View {
                 Section::Repos,
             ],
             Self::Issues => &[Section::Issues],
+            Self::Repos => &[Section::Repositories],
             Self::Remotes => &[Section::Workspaces, Section::Hosts],
         }
     }
@@ -232,6 +242,9 @@ fn observe_sources<T: 'static>(section: Section, cx: &mut Context<T>) -> Vec<Sub
     let mut subscriptions = crate::remotes::observe(section, cx);
     if section == Section::Issues {
         subscriptions.extend(crate::issues::inbox::observe(cx));
+    }
+    if section == Section::Repositories {
+        subscriptions.extend(crate::repos::list::observe(cx));
     }
     subscriptions
 }
@@ -1273,6 +1286,7 @@ impl Render for SectionPanel {
                     .update(cx, |sidebar, cx| sidebar.repos_search_row(window, cx)),
             ),
             (false, Section::Issues) => crate::issues::inbox::filter_row(window, cx),
+            (false, Section::Repositories) => crate::repos::list::filter_row(window, cx),
             _ => None,
         };
         let root = v_flex()
@@ -1342,6 +1356,7 @@ impl Render for SectionBody {
             (false, Section::Workspaces) => Some(crate::remotes::workspaces_body(&t, cx)),
             (false, Section::Hosts) => Some(crate::remotes::hosts_body(&t, cx)),
             (false, Section::Issues) => Some(crate::issues::inbox::body(&t, cx)),
+            (false, Section::Repositories) => Some(crate::repos::list::body(&t, cx)),
             _ => None,
         };
         let (title, content, note) = self.sidebar.update(cx, |sidebar, cx| {
@@ -1354,7 +1369,10 @@ impl Render for SectionBody {
                 (false, Section::Threads) => sidebar.threads_section(&t, cx),
                 (false, Section::Files) => sidebar.files_section(&t, cx),
                 (false, Section::Repos) => Some(sidebar.repos_body(&t, cx)),
-                (false, Section::Workspaces | Section::Hosts | Section::Issues) => remote,
+                (
+                    false,
+                    Section::Workspaces | Section::Hosts | Section::Issues | Section::Repositories,
+                ) => remote,
             };
             (title, content, sidebar.note(section, cx))
         });

@@ -886,6 +886,9 @@ pub struct FakeForge {
     ci_states: Mutex<std::collections::HashMap<u64, forge::model::CiState>>,
     /// The pull requests each batched CI read asked about.
     ci_state_reads: Mutex<Vec<Vec<u64>>>,
+    /// Every page of a repository's pull requests or issues asked, in
+    /// order. The pull requests are the held one and the others.
+    repo_queries: Mutex<Vec<forge::model::RepoQuery>>,
 }
 
 /// The accounts a [`FakeForge`] lists as collaborators. It refuses to ask
@@ -935,7 +938,16 @@ impl FakeForge {
             queries: Mutex::default(),
             ci_states: Mutex::default(),
             ci_state_reads: Mutex::default(),
+            repo_queries: Mutex::default(),
         })
+    }
+
+    /// The pages of repository lists asked so far.
+    pub fn repo_queries(&self) -> Vec<forge::model::RepoQuery> {
+        self.repo_queries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// From now on a batched CI read answers `state` for `number`.
@@ -1201,6 +1213,53 @@ impl forge::Forge for FakeForge {
         _: forge::model::PrNumber,
     ) -> forge::Result<forge::model::Stack> {
         self.unsupported("stacks")
+    }
+
+    async fn repo_pull_requests(
+        &self,
+        query: &forge::model::RepoQuery,
+    ) -> forge::Result<forge::model::Page<forge::model::PullRequest>> {
+        use forge::model::{ListState, PrState};
+
+        self.repo_queries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(query.clone());
+        let held = self
+            .pull_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let others = self
+            .others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let items = held
+            .into_iter()
+            .chain(others)
+            .filter(|pr| pr.repo.same_as(&query.repo))
+            .filter(|pr| match query.state {
+                ListState::Open => pr.state.is_open(),
+                ListState::Merged => pr.state == PrState::Merged,
+                ListState::Closed => pr.state == PrState::Closed,
+            })
+            .collect();
+        Ok(forge::model::Page { items, next: None })
+    }
+
+    async fn repo_issues(
+        &self,
+        query: &forge::model::RepoQuery,
+    ) -> forge::Result<forge::model::Page<forge::model::Issue>> {
+        self.repo_queries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(query.clone());
+        Ok(forge::model::Page {
+            items: Vec::new(),
+            next: None,
+        })
     }
 
     async fn snapshot(

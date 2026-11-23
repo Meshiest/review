@@ -1,6 +1,6 @@
 //! The app's asset source: gpui-kit's default icons plus the few extra Lucide
 //! icons the CI states, watching, the stack, review threads, the key list,
-//! the activity bar and the issues need.
+//! the activity bar, the issues and the repositories need.
 
 use std::borrow::Cow;
 
@@ -28,7 +28,8 @@ icon_assets!(
         CircleDot,
         GitMerge,
         GitPullRequestClosed,
-        GitPullRequestDraft
+        GitPullRequestDraft,
+        BookMarked
     ]
 );
 

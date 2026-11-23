@@ -23,6 +23,7 @@ use crate::model::{
 use crate::session::{ForgeState, ForgeStatus};
 
 pub mod issues;
+pub mod repos;
 
 const ME: &str = "cora";
 

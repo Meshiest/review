@@ -44,6 +44,7 @@ pub mod people;
 pub mod pr_header;
 pub mod references;
 pub mod remotes;
+pub mod repos;
 pub mod review_bar;
 pub mod scenario;
 pub mod services;
@@ -271,6 +272,11 @@ fn bind_keys(cx: &mut App) {
             Some(shell::KEY_CONTEXT),
         ),
         KeyBinding::new(
+            "ctrl-shift-e",
+            activity_bar::ShowRepos,
+            Some(shell::KEY_CONTEXT),
+        ),
+        KeyBinding::new(
             "ctrl-shift-r",
             activity_bar::ShowRemotes,
             Some(shell::KEY_CONTEXT),
@@ -357,6 +363,7 @@ pub fn init(cx: &mut App, setup: &Setup) {
     let storage = workspaces::storage(setup.fixtures, setup.settings_path.as_deref());
     let workspaces = workspaces::Workspaces::install(storage, cx);
     remotes::Remotes::install(cx);
+    repos::Repos::install(setup.fixtures, cx);
     if setup.fixtures {
         workspaces.update(cx, workspaces::Workspaces::load_file_in_background);
     }

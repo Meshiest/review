@@ -334,6 +334,16 @@ impl Issues {
         &self.inbox
     }
 
+    /// Every fixture issue as the writes left it, open and closed; `None`
+    /// live.
+    #[must_use]
+    pub fn fixture_issues(&self) -> Option<&[Issue]> {
+        match &self.source {
+            Source::Fixtures(fixtures) => Some(&fixtures.issues),
+            Source::Live => None,
+        }
+    }
+
     /// Whether the inbox is being read again.
     #[must_use]
     pub fn is_refreshing(&self) -> bool {

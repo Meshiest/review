@@ -1,7 +1,8 @@
 //! The activity bar: a strip down the window's left edge, outside the dock,
 //! that picks what the sidebar shows (Merges: the inbox and the focused
-//! pull request; Issues: the issue inbox; Remotes: the workspaces and the
-//! machines) and opens the settings from its foot. The picked view has an
+//! pull request; Issues: the issue inbox; Repos: the repositories, each
+//! opening a tab that browses it; Remotes: the workspaces and the machines)
+//! and opens the settings from its foot. The picked view has an
 //! accent edge while the sidebar is open; a click on it hides or shows the
 //! sidebar, as Ctrl+B does.
 
@@ -25,6 +26,8 @@ actions!(
         ShowMerges,
         /// `Ctrl+Shift+I`: the sidebar shows Issues, the same way.
         ShowIssues,
+        /// `Ctrl+Shift+E`: the sidebar shows Repos, the same way.
+        ShowRepos,
         /// `Ctrl+Shift+R`: the sidebar shows Remotes, the same way.
         ShowRemotes
     ]
@@ -43,6 +46,7 @@ impl View {
         match self {
             Self::Merges => IconName::GitPullRequest,
             Self::Issues => IconName::CircleDot,
+            Self::Repos => IconName::BookMarked,
             Self::Remotes => IconName::Server,
         }
     }
@@ -51,6 +55,7 @@ impl View {
         match self {
             Self::Merges => "activity-merges",
             Self::Issues => "activity-issues",
+            Self::Repos => "activity-repos",
             Self::Remotes => "activity-remotes",
         }
     }
@@ -59,6 +64,7 @@ impl View {
         match self {
             Self::Merges => Box::new(ShowMerges),
             Self::Issues => Box::new(ShowIssues),
+            Self::Repos => Box::new(ShowRepos),
             Self::Remotes => Box::new(ShowRemotes),
         }
     }

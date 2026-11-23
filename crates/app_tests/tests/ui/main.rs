@@ -34,6 +34,7 @@ mod job_menus;
 mod navigation;
 mod palette;
 mod pipelines;
+mod repos;
 mod review_marks;
 mod scrollbars;
 mod sections;

@@ -59,8 +59,8 @@ struct Args {
     settings: Option<std::path::PathBuf>,
     /// Open the settings panel once the window is up.
     open_settings: bool,
-    /// Show this sidebar view once the window is up: `merges`, `issues` or
-    /// `remotes`.
+    /// Show this sidebar view once the window is up: `merges`, `issues`,
+    /// `repos` or `remotes`.
     /// The view already shown stays as it is.
     view: Option<View>,
     /// With `--fixtures`, keep drafts and the pending review in this
@@ -148,7 +148,7 @@ impl Args {
                             .find(|view| view.name().eq_ignore_ascii_case(&name))
                             .ok_or_else(|| {
                                 format!(
-                                    "--view: unknown view {name}, expected merges, issues or remotes"
+                                    "--view: unknown view {name}, expected merges, issues, repos or remotes"
                                 )
                             })?,
                     );

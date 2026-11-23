@@ -720,6 +720,7 @@ impl Sidebar {
             Section::Repos => return self.repos_note(cx),
             Section::Workspaces | Section::Hosts => return crate::remotes::note(section, cx),
             Section::Issues => return crate::issues::inbox::note(cx),
+            Section::Repositories => return crate::repos::list::note(cx),
             _ => {}
         }
         let Some(open) = session.open_pr() else {
@@ -729,6 +730,7 @@ impl Sidebar {
             Section::Inbox
             | Section::Repos
             | Section::Issues
+            | Section::Repositories
             | Section::Workspaces
             | Section::Hosts => String::new(),
             Section::Stack => match open.stack.members.len() {

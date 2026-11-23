@@ -929,6 +929,27 @@ impl Session {
         cx.notify();
     }
 
+    /// Shows a pull request listed outside the inbox (a repository's tab)
+    /// as [`Self::show`] does, opening it from its row, so it starts with
+    /// the title, branches and state the list read.
+    pub fn show_listed(
+        &mut self,
+        row: PullRequest,
+        kind: PanelKind,
+        mode: OpenMode,
+        cx: &mut Context<Self>,
+    ) {
+        let key = row.key.clone();
+        if !self.is_open(&key) && self.inbox.get(&key).is_none() {
+            let focused = self.focused.clone();
+            self.open_row(row, cx);
+            self.focused = focused;
+            // Not shown yet: the show below opens it as a new one.
+            self.background.insert(key.clone());
+        }
+        self.show(&key, kind, mode, cx);
+    }
+
     /// The preview tab of `key` becomes a permanent one.
     pub fn keep(&mut self, key: &PrKey, cx: &mut Context<Self>) {
         if self.preview.as_ref() == Some(key) {

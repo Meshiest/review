@@ -5,7 +5,7 @@
 
 use gpui::Action;
 
-use crate::activity_bar::{ShowIssues, ShowMerges, ShowRemotes};
+use crate::activity_bar::{ShowIssues, ShowMerges, ShowRemotes, ShowRepos};
 use crate::composer::{SubmitNow, SubmitPrimary};
 use crate::diff_panel::{
     NextFile, NextHunk, NextInStack, NextThread, OpenRangeComposer, PrevFile, PrevHunk,
@@ -363,6 +363,13 @@ pub const COMMANDS: &[Command] = &[
         "the sidebar shows the issues; again hides it",
         "Show Issues in the sidebar",
         boxed::<ShowIssues>,
+    ),
+    command(
+        Window,
+        "Ctrl+Shift+E",
+        "the sidebar shows the repositories; again hides it",
+        "Show Repos in the sidebar",
+        boxed::<ShowRepos>,
     ),
     command(
         Window,

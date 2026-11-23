@@ -18,6 +18,7 @@ pub use crate::diff_panel::{DIFF_KEY_CONTEXT, DiffPanel};
 use crate::issues::panel::{self as issue_panel, ISSUE, IssuePanel};
 pub use crate::log_panel::LogPanel;
 use crate::model::{PrKey, PrNumber, RepoRef};
+use crate::repos::panel::{self as repo_panel, REPO, RepoPanel, SavedRepo};
 use crate::session::{OpenPr, PanelEntry, Session};
 use crate::settings_panel::{SETTINGS, SettingsPanel};
 use crate::tab_menu::tab_handle;
@@ -83,6 +84,15 @@ pub fn register(cx: &mut App) {
             crate::issues::IssueKey::new(RepoRef::new("", "", ""), forge::model::IssueNumber(0))
         });
         tab_handle(IssuePanel::new(key, window, cx))
+    });
+    register_panel(cx, REPO, |build, window, cx| {
+        // A tab saved without its repository shows that it has none.
+        let saved = repo_panel::restore(build.info()).unwrap_or_else(|| SavedRepo {
+            repo: RepoRef::new("", "", ""),
+            kind: crate::repos::Kind::default(),
+            state: forge::model::ListState::default(),
+        });
+        tab_handle(RepoPanel::new(saved, window, cx))
     });
     crate::settings_panel::register(cx);
     crate::sidebar_panels::register(cx);
