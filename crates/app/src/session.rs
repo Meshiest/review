@@ -1348,16 +1348,18 @@ impl Session {
             .and_then(|forge| forge.account.as_ref())
     }
 
-    /// How many of the inbox's pull requests wait on the user's review: the
-    /// rows that read "review requested" or "re-review requested".
+    /// How many of the inbox's pull requests in repositories `shows` lets
+    /// in wait on the user's review: the rows that read "review requested"
+    /// or "re-review requested".
     #[must_use]
-    pub fn awaiting_review(&self) -> usize {
+    pub fn awaiting_review(&self, shows: impl Fn(&RepoRef) -> bool) -> usize {
         use crate::model::RowReview;
         use forge::model::ReviewStatus;
 
         self.inbox
             .prs
             .iter()
+            .filter(|pr| shows(&pr.key.repo))
             .filter(|pr| {
                 matches!(
                     pr.row_review(self.account(&pr.key.repo.host)),

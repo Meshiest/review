@@ -81,7 +81,8 @@ pub struct Bar {
     pub assigned: usize,
 }
 
-/// A view's count in its corner, capped at [`BADGE_MAX`].
+/// A view's count in its corner, capped at [`BADGE_MAX`]. Its text is
+/// `{selector}:{count}` to a test.
 fn badge(selector: &'static str, count: usize, cx: &Context<Shell>) -> gpui::Div {
     let t = ui::theme(cx);
     let c = &t.colors;
@@ -106,7 +107,10 @@ fn badge(selector: &'static str, count: usize, cx: &Context<Shell>) -> gpui::Div
         .text_color(c.accent_text)
         .mono(&t)
         .tiny(&t)
-        .child(count)
+        .child({
+            let text = format!("{selector}:{count}");
+            div().debug_selector(move || text).child(count)
+        })
 }
 
 impl Bar {

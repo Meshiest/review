@@ -358,11 +358,6 @@ pub fn picker(
                         )
                     }))
                     .child(
-                        Icon::new(IconName::Users)
-                            .size(px(13.0))
-                            .text_color(c.text_muted),
-                    )
-                    .child(
                         div()
                             .flex_1()
                             .min_w_0()

@@ -49,6 +49,50 @@ fn drawn_pair(shell: &mut ShellWindow) -> (u64, u64) {
     (find(true), find(false))
 }
 
+#[gpui::test]
+fn the_badges_count_what_the_focus_shows(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    let (session, issues) = (
+        shell.session(),
+        shell
+            .update(|_, cx| app::issues::Issues::try_global(cx).expect("the issues are installed")),
+    );
+    let counts = |shell: &mut ShellWindow| {
+        shell.update(|_, cx| {
+            let focus = Focus::current(cx);
+            (
+                session.read(cx).awaiting_review(|repo| focus.shows(repo)),
+                issues.read(cx).inbox().assigned(|repo| focus.shows(repo)),
+            )
+        })
+    };
+    let (all_reviews, all_issues) = counts(&mut shell);
+    assert!(shell.drawn(&format!("activity-merges-badge:{all_reviews}")));
+    assert!(shell.drawn(&format!("activity-issues-badge:{all_issues}")));
+
+    shell.update(|_, cx| orgs::set(vec!["forgejo.example.com/cora".to_owned()], cx));
+    shell.settle();
+    let (reviews, assigned) = counts(&mut shell);
+    assert!(
+        (reviews, assigned) != (all_reviews, all_issues),
+        "the fixtures have work outside cora"
+    );
+    for (badge, count) in [
+        ("activity-merges-badge", reviews),
+        ("activity-issues-badge", assigned),
+    ] {
+        if count == 0 {
+            assert!(!shell.drawn(badge), "{badge}: none left");
+        } else {
+            assert!(shell.drawn(&format!("{badge}:{count}")), "{badge}: {count}");
+        }
+    }
+
+    shell.update(|_, cx| orgs::clear(cx));
+    shell.settle();
+    assert!(shell.drawn(&format!("activity-issues-badge:{all_issues}")));
+}
+
 /// Right-clicks the element `selector` and picks entry `ix` of the `count`
 /// in its menu.
 fn menu_pick(shell: &mut ShellWindow, selector: &'static str, ix: usize, count: usize) {

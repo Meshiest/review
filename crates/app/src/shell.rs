@@ -2009,12 +2009,17 @@ impl Render for Shell {
             .size_full()
             .child(self.dock.clone())
             .children(empty);
+        // The badges count what the org focus shows.
+        let focus = crate::orgs::Focus::current(cx);
         let bar = activity_bar::Bar {
             view: self.view,
             open: self.is_sidebar_open(cx),
-            awaiting: self.session.read(cx).awaiting_review(),
+            awaiting: self
+                .session
+                .read(cx)
+                .awaiting_review(|repo| focus.shows(repo)),
             assigned: Issues::try_global(cx)
-                .map(|issues| issues.read(cx).inbox().assigned())
+                .map(|issues| issues.read(cx).inbox().assigned(|repo| focus.shows(repo)))
                 .unwrap_or_default(),
         }
         .render(cx);

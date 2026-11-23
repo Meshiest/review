@@ -160,15 +160,17 @@ impl IssueInbox {
         Self { issues, sections }
     }
 
-    /// How many open issues are assigned to the viewer: the Issues
-    /// button's badge.
+    /// How many open issues in repositories `shows` lets in are assigned
+    /// to the viewer: the Issues button's badge.
     #[must_use]
-    pub fn assigned(&self) -> usize {
+    pub fn assigned(&self, shows: impl Fn(&RepoRef) -> bool) -> usize {
         self.sections
             .iter()
             .filter(|section| section.kind == SectionKind::AssignedToMe)
-            .map(|section| section.items.len())
-            .sum()
+            .flat_map(|section| &section.items)
+            .filter_map(|&item| self.issues.get(item))
+            .filter(|issue| shows(&issue.repo))
+            .count()
     }
 
     fn get_mut(&mut self, key: &IssueKey) -> Option<&mut Issue> {
@@ -1346,6 +1348,6 @@ mod tests {
             numbers(&SectionKind::Repo(repos[0].clone())),
             [33, 34, 35, 36, 37]
         );
-        assert_eq!(inbox.assigned(), 5, "the closed #32 is left out");
+        assert_eq!(inbox.assigned(|_| true), 5, "the closed #32 is left out");
     }
 }

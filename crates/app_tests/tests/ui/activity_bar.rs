@@ -185,7 +185,7 @@ fn the_cog_opens_the_settings(cx: &mut TestAppContext) {
 fn merges_counts_the_reviews_waiting(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
     let session = shell.session();
-    let waiting = shell.update(|_, cx| session.read(cx).awaiting_review());
+    let waiting = shell.update(|_, cx| session.read(cx).awaiting_review(|_| true));
     assert!(waiting > 0, "the fixtures ask the user for reviews");
     assert!(shell.drawn("activity-merges-badge"));
 
