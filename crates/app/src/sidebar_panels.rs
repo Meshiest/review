@@ -45,6 +45,7 @@ use crate::inbox::{FOLD_CONTEXT, SavedInbox, ToggleFold};
 use crate::issues::inbox::SavedIssues;
 use crate::layout;
 use crate::panels::tab_label;
+use crate::repos::list::SavedRepos;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::tab_menu::tab_handle;
 use crate::ui::spinner::SpinnerSlots;
@@ -215,6 +216,9 @@ struct Saved {
     /// The Issues section's grouping and folds.
     #[serde(skip_serializing_if = "Option::is_none")]
     issues: Option<SavedIssues>,
+    /// The Repositories section's grouping and folds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repos: Option<SavedRepos>,
 }
 
 pub struct SectionPanel {
@@ -297,6 +301,11 @@ impl SectionPanel {
             && let Some(issues) = crate::issues::Issues::try_global(cx)
         {
             issues.update(cx, |issues, cx| issues.restore_ui(saved, cx));
+        }
+        if let Some(saved) = saved.repos
+            && let Some(repos) = crate::repos::Repos::try_global(cx)
+        {
+            repos.update(cx, |repos, cx| repos.restore_ui(saved, cx));
         }
         // The inbox panel's focus is the sidebar's, which the shell hands
         // the keys to.
@@ -1177,6 +1186,10 @@ impl BasePanel for SectionPanel {
                 .then(|| crate::issues::Issues::try_global(cx))
                 .flatten()
                 .map(|issues| issues.read(cx).saved_ui()),
+            repos: (self.section == Section::Repositories)
+                .then(|| crate::repos::Repos::try_global(cx))
+                .flatten()
+                .map(|repos| repos.read(cx).saved_ui()),
         };
         PanelState {
             panel_name: self.section.name().to_owned(),
@@ -1204,6 +1217,7 @@ impl Panel for SectionPanel {
                 crate::issues::inbox::group_toggle(&t, cx),
                 crate::issues::inbox::refresh_button(&t, cx),
             ),
+            Section::Repositories => (crate::repos::list::group_toggle(&t, cx), None),
             _ => (None, None),
         };
         let name = self.section.name();

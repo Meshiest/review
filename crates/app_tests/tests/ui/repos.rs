@@ -123,6 +123,53 @@ fn the_repos_icon_lists_every_repository_by_host(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn grouped_by_org_each_host_lists_its_owners_which_fold(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    shell.click("activity-repos");
+    let repos = repos(&mut shell);
+    let (acme, api_row) = ("repos-org-github.com/acme", "repos-row-github.com/acme/api");
+    assert!(!shell.drawn(acme), "flat by default");
+
+    shell.click("repos-group-by-org");
+    assert!(
+        shell.update(|_, cx| repos.read(cx).saved_ui().group_by_org),
+        "saved"
+    );
+    assert!(shell.drawn(acme));
+    assert!(
+        shell.drawn("repos-org-gitlab.com/acme"),
+        "an owner on each host apart"
+    );
+    assert!(shell.drawn("repos-org-forgejo.example.com/cora"));
+    let (org, row) = (shell.bounds_of(acme), shell.bounds_of(api_row));
+    assert!(row.top() >= org.bottom(), "the repository under its owner");
+    assert!(row.left() == org.left(), "rows span the section");
+
+    shell.click_named(acme);
+    assert!(!shell.drawn(api_row), "the owner folded");
+    assert!(
+        shell.drawn("repos-row-gitlab.com/acme/web"),
+        "the other acme stays"
+    );
+    assert_eq!(
+        shell.update(|_, cx| repos.read(cx).saved_ui().folded_orgs),
+        ["github.com/acme"]
+    );
+    shell.click_named(acme);
+    assert!(shell.drawn(api_row));
+
+    shell.click_named(api_row);
+    assert!(
+        tab(&mut shell, &api()).is_some(),
+        "a grouped row opens its tab"
+    );
+
+    shell.click("repos-group-by-org");
+    assert!(!shell.drawn(acme), "flat again");
+    assert!(shell.drawn(api_row));
+}
+
+#[gpui::test]
 fn clicking_a_repository_opens_its_tab_once(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
     let panel = open_tab(&mut shell, &api());

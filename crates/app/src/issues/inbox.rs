@@ -226,9 +226,15 @@ fn layout_changed(cx: &mut Context<Issues>) {
 pub fn group_toggle(t: &Theme, cx: &App) -> Option<AnyElement> {
     let issues = Issues::try_global(cx)?;
     let grouped = issues.read(cx).ui.group_by_repo;
-    Some(group_switch("issue-group-by-repo", grouped, t, move |cx| {
-        issues.update(cx, |issues, cx| issues.set_grouped_by_repo(!grouped, cx));
-    }))
+    Some(group_switch(
+        "issue-group-by-repo",
+        "Group by repo",
+        grouped,
+        t,
+        move |cx| {
+            issues.update(cx, |issues, cx| issues.set_grouped_by_repo(!grouped, cx));
+        },
+    ))
 }
 
 /// The filter box's row, at the top of the section. `Esc` in it empties it.

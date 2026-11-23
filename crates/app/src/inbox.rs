@@ -1786,7 +1786,7 @@ impl Sidebar {
     pub(crate) fn group_toggle(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let grouped = self.inbox.group_by_repo;
         let sidebar = cx.weak_entity();
-        group_toggle("group-by-repo", grouped, t, move |cx| {
+        group_toggle("group-by-repo", "Group by repo", grouped, t, move |cx| {
             sidebar
                 .update(cx, |this, cx| this.set_grouped_by_repo(!grouped, cx))
                 .ok();
@@ -2222,10 +2222,11 @@ pub fn demo_sections(cx: &mut App) {
     .detach();
 }
 
-/// A "Group by repo" switch in a section's tab, lit while `grouped`; a
-/// click calls `toggle`.
+/// A grouping switch in a section's tab, `tip` on hover, lit while
+/// `grouped`; a click calls `toggle`.
 pub(crate) fn group_toggle(
     id: &'static str,
+    tip: &'static str,
     grouped: bool,
     t: &Theme,
     toggle: impl Fn(&mut App) + 'static,
@@ -2235,8 +2236,8 @@ pub(crate) fn group_toggle(
     div()
         .id(id)
         .debug_selector(move || id.into())
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Group by repo").build(window, cx)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
         })
         .size(px(18.0))
         .flex_none()
