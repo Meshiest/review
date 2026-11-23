@@ -259,6 +259,8 @@ the notes below the table.
 | Retry job | yes [G7] | yes [L7] | yes [F8] (v17): API re-run of a job or a run |
 | Inbox: review requested of me, authored by me | yes [G8] | yes [L8] | yes [F9] |
 | Native stacks | yes [G9] | partial [L9]: field exists, not confirmed on a real stack | no: use the base-branch rule |
+| Merge a stack, bottom up | yes [G9]: one asynchronous merge up to the chosen pull request, per docs (not tried live) | by the app [L9]: merge, retarget the next onto the trunk, merge it, stopping at the first failure | by the app, as on GitLab |
+| Change the base branch | yes (`updatePullRequest`, per schema) | yes (`target_branch`, per docs) | yes (`base`, per spec) |
 | Apply a suggestion through the forge (not the default, see above) | no | yes [L4] | no |
 | Mergeability with blockers, allowed merge methods | yes [G10] | yes [L10] | partial [F10]: `mergeable` plus reviews, and the protection rule when readable; no "computing" state |
 | Merge (merge, squash, rebase) with expected head, optional branch delete | yes [G10] | partial [L10]: the project's one method (`merge`, `rebase_merge` or `ff`) plus an optional squash | yes [F10] |
@@ -336,6 +338,17 @@ the notes below the table.
 - [G9] `PullRequest.stack{number, size, baseRefName, entries}` and
   `stackEntry{position}`; REST `GET /repos/{o}/{r}/stacks[/{n}]` (confirmed live
   on an 8-pull-request stack). Use the base-branch rule when `stack` is null.
+  Merging a stack: `PUT /repos/{o}/{r}/pulls/{n}/merge-async` (`merge_method`,
+  `sha`; REST version `2026-03-10`) merges every pull request up to `n` as one
+  operation, all or none, and answers `pending` with a `uuid`; `GET
+  .../merge-async/{uuid}` reads `pending`, `merged`, `enqueued` or `failed`
+  (with `details.message`). The synchronous merge endpoints and mutations
+  cannot merge a stack. Per the docs
+  (docs.github.com/en/pull-requests/reference/stacked-pull-requests-apis-and-webhooks,
+  docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously),
+  not tried live. A stack by the base-branch rule merges as on GitLab.
+  Deleting a merged pull request's head branch retargets the open pull
+  requests based on it to the merged one's base.
 - Applying a suggestion: no mutation or endpoint (`viewerCanApplySuggestion`
   is only a flag), so the local commit in the bullet above stays.
 - [G10] Lifecycle, checked live on the sandbox. Read: `PullRequest.mergeable`
@@ -419,7 +432,10 @@ hybrid)
   `scope=created_by_me`.
 - [L9] `MergeRequest.stack`: the other merge requests of the stack, null when
   not stacked or when there are more than 20 (it returned `[]` for an unstacked
-  one). Keep the base-branch rule as the fallback.
+  one). Keep the base-branch rule as the fallback. No stack merge API: the
+  app merges bottom up. GitLab retargets the next merge request onto the
+  trunk itself when one is merged (its stacked merge request docs); the app
+  retargets any it left behind before merging it.
 - [L10] Lifecycle, checked live on the sandbox. Read: REST `GET
   /projects/:id/merge_requests/:iid` (`detailed_merge_status`: mergeable,
   checking, unchecked, draft_status, ci_must_pass, ci_still_running,
@@ -557,7 +573,9 @@ web routes and in status `target_url`s is `index_in_repo`, not the run id)
   request. Per
   pull request: `requested_reviewers` on `GET .../pulls/{i}`. Stacks: none;
   match base and head refs from `GET /repos/{o}/{r}/pulls` (or look one up with
-  `GET .../pulls/{base}/{head}`).
+  `GET .../pulls/{base}/{head}`). A merge retargets the pull requests based
+  on the merged head onto its base while `RETARGET_CHILDREN_ON_MERGE` is on
+  (the default); the app's stack merge retargets any left behind.
 - [F10] Lifecycle, checked live on 17.0.1. Read: `GET .../pulls/{i}`
   (`mergeable`, `draft`, `merged`, `state`; a draft reads `mergeable: false`),
   `GET .../reviews`, `GET .../branch_protections/{base}` (404 when there is no

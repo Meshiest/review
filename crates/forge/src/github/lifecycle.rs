@@ -1,12 +1,13 @@
 //! GitHub pull request lifecycle: merge, auto-merge, close, reopen, draft,
-//! and the reads that say what a merge may do. Every write is a named GraphQL
-//! mutation sent without retries; the branch delete after a merge is the one
-//! REST call.
+//! the base branch, and the reads that say what a merge may do. Every write
+//! is a named GraphQL mutation sent without retries, except two REST calls:
+//! the branch delete after a merge, and a stack's merge [G9], which only the
+//! asynchronous merge endpoint does.
 //!
 //! Operations: `MergeMethods`, `PullRequestMergeability`, `MergePullRequest`,
 //! `EnablePullRequestAutoMerge`, `DisablePullRequestAutoMerge`,
 //! `ClosePullRequest`, `ReopenPullRequest`, `ConvertPullRequestToDraft`,
-//! `MarkPullRequestReadyForReview`.
+//! `MarkPullRequestReadyForReview`, `UpdatePullRequest`.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -16,8 +17,15 @@ use crate::error::{Error, Result};
 use crate::http::{HttpRequest, Method, RetryMode};
 use crate::model::{
     MergeBlocker, MergeMethod, MergeOptions, MergeSettings, Mergeability, PrNumber, PullRequest,
-    RepoRef,
+    RepoRef, StackMerge,
 };
+
+/// The REST version that has the asynchronous merge [G9].
+const ASYNC_MERGE_VERSION: &str = "2026-03-10";
+
+/// How many times a stack merge in the background is looked at before
+/// giving up on it: at the default interval, several minutes.
+const STACK_MERGE_LOOKS: usize = 150;
 
 const MERGE_METHODS: &str = "query MergeMethods($owner:String!,$name:String!){\
      repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed \
@@ -72,6 +80,13 @@ const TO_DRAFT: &str =
 const TO_READY: &str = pull_request_mutation!(
     "MarkPullRequestReadyForReview",
     "markPullRequestReadyForReview"
+);
+
+const SET_BASE: &str = concat!(
+    "mutation UpdatePullRequest($pullRequestId:ID!,$baseRefName:String!){\
+     updatePullRequest(input:{pullRequestId:$pullRequestId,baseRefName:$baseRefName}){pullRequest{",
+    pull_request_fields!(),
+    "}}}"
 );
 
 pub(super) async fn merge_methods(github: &GitHub, repo: &RepoRef) -> Result<MergeSettings> {
@@ -188,6 +203,115 @@ pub(super) async fn set_draft(
         ("MarkPullRequestReadyForReview", TO_READY)
     };
     pull_request_call(github, repo, number, operation, query).await
+}
+
+pub(super) async fn set_base(
+    github: &GitHub,
+    repo: &RepoRef,
+    number: PrNumber,
+    base: &str,
+) -> Result<PullRequest> {
+    let id = github.pull_request_id(repo, number).await?;
+    let operation = "UpdatePullRequest";
+    let payload: PullRequestPayload = github
+        .mutate(
+            operation,
+            &field_name(operation),
+            SET_BASE,
+            json!({"pullRequestId": id, "baseRefName": base}),
+        )
+        .await?;
+    payload.into_pull_request(github, repo, operation)
+}
+
+/// `PUT .../pulls/{n}/merge-async`, then its result looked at until it is
+/// no longer pending. Merging `number` merges the stack below it with it.
+pub(super) async fn merge_stack(
+    github: &GitHub,
+    repo: &RepoRef,
+    number: PrNumber,
+    options: &MergeOptions,
+) -> Result<StackMerge> {
+    let n = number.to_string();
+    let url = github.rest_url(repo, &["pulls", &n, "merge-async"])?;
+    let request = HttpRequest {
+        method: Method::Put,
+        body: Some(json!({
+            "merge_method": merge_method_rest(options.method),
+            "sha": options.sha,
+        })),
+        retry: RetryMode::Never,
+        ..HttpRequest::get(url)
+    }
+    .header("x-github-api-version", ASYNC_MERGE_VERSION);
+    let describe = request.describe();
+    let mut answer: AsyncMerge = github.http.send(request).await?.json(&describe)?;
+    for _ in 0..STACK_MERGE_LOOKS {
+        match answer.status {
+            AsyncStatus::Merged => return Ok(StackMerge::Merged),
+            AsyncStatus::Enqueued => return Ok(StackMerge::Queued),
+            AsyncStatus::Failed => {
+                return Err(Error::Status {
+                    request: describe,
+                    status: 422,
+                    message: answer
+                        .details
+                        .message
+                        .unwrap_or_else(|| "the forge did not say why".to_owned()),
+                });
+            }
+            AsyncStatus::Pending => {}
+        }
+        let uuid = answer.details.uuid.clone().ok_or_else(|| Error::Decode {
+            request: describe.clone(),
+            reason: "a pending merge without a uuid".to_owned(),
+        })?;
+        tokio::time::sleep(github.poll).await;
+        let url = github.rest_url(repo, &["pulls", &n, "merge-async", &uuid])?;
+        let request = HttpRequest::get(url).header("x-github-api-version", ASYNC_MERGE_VERSION);
+        let looked = request.describe();
+        let mut next: AsyncMerge = github.http.send(request).await?.json(&looked)?;
+        // A later look may leave the uuid out; keep the one being polled.
+        next.details.uuid.get_or_insert(uuid);
+        answer = next;
+    }
+    Err(Error::NotReady {
+        host: github.http.host().to_owned(),
+        what: format!("the stack merge up to #{number}"),
+    })
+}
+
+/// The answer of an asynchronous merge, and of a look at it.
+#[derive(Debug, Deserialize)]
+struct AsyncMerge {
+    status: AsyncStatus,
+    #[serde(default)]
+    details: AsyncDetails,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AsyncStatus {
+    Pending,
+    Merged,
+    Enqueued,
+    Failed,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AsyncDetails {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    uuid: Option<String>,
+}
+
+fn merge_method_rest(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "merge",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
 }
 
 async fn merge_call(
@@ -606,6 +730,7 @@ mod tests {
             ("ReopenPullRequest", REOPEN),
             ("ConvertPullRequestToDraft", TO_DRAFT),
             ("MarkPullRequestReadyForReview", TO_READY),
+            ("UpdatePullRequest", SET_BASE),
         ] {
             assert!(
                 query.starts_with(&format!("mutation {operation}(")),

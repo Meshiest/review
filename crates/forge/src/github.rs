@@ -43,8 +43,8 @@ use crate::model::{
     AccountKind, Anchor, BranchRef, CheckRun, CheckRunId, CheckStep, CiState, Comment, CommentId,
     DiffStat, ForgeKind, InboxSection, JobId, Label, LineRef, Milestone, Position, PrNumber,
     PrState, PullRequest, PullRequestId, RepoRef, Resolution, ReviewDecision, ReviewId,
-    ReviewState, Reviewer, RunId, Sha, Side, Snapshot, Stack, StackLink, StackSource, Thread,
-    ThreadId, Timestamp, User, UserId, ViewedFile, ViewedState,
+    ReviewState, Reviewer, RunId, Sha, Side, Snapshot, Stack, StackLink, StackMerge, StackSource,
+    Thread, ThreadId, Timestamp, User, UserId, ViewedFile, ViewedState,
 };
 use crate::model::{
     CiDetail, CiJob, CiRun, LogChunk, MergeOptions, MergeSettings, Mergeability, NewComment,
@@ -153,7 +153,7 @@ macro_rules! check_fields {
 macro_rules! stack_fields {
     () => {
         concat!(
-            "stack{id entries(first:100){",
+            "stack{id number entries(first:100){",
             page_info!(),
             " nodes{position pullRequest{number title state isDraft headRefName baseRefName}}}}"
         )
@@ -321,9 +321,19 @@ pub struct GitHub {
     node_ids: Mutex<HashMap<(RepoRef, PrNumber), PullRequestId>>,
     /// The collaborator and label lists behind the pickers.
     picker: PickerCache,
+    /// The wait between looks at a stack merge running in the background.
+    poll: std::time::Duration,
 }
 
 impl GitHub {
+    /// Sets the wait between looks at a stack merge in the background;
+    /// tests replaying a recording make it zero.
+    #[must_use]
+    pub fn with_poll_interval(mut self, interval: std::time::Duration) -> Self {
+        self.poll = interval;
+        self
+    }
+
     /// # Errors
     /// [`Error::Config`] when the host does not make an API URL.
     pub async fn connect(http: HttpClient) -> Result<Self> {
@@ -351,6 +361,7 @@ impl GitHub {
             http,
             node_ids: Mutex::default(),
             picker: PickerCache::default(),
+            poll: std::time::Duration::from_secs(2),
         })
     }
 
@@ -732,6 +743,7 @@ impl Forge for GitHub {
             if !links.is_empty() {
                 return Ok(Stack {
                     source: StackSource::Native,
+                    number: native.number,
                     links,
                 });
             }
@@ -917,6 +929,19 @@ impl Forge for GitHub {
         options: &MergeOptions,
     ) -> Result<PullRequest> {
         lifecycle::merge(self, repo, number, options).await
+    }
+
+    async fn merge_stack(
+        &self,
+        repo: &RepoRef,
+        number: PrNumber,
+        options: &MergeOptions,
+    ) -> Result<StackMerge> {
+        lifecycle::merge_stack(self, repo, number, options).await
+    }
+
+    async fn set_base(&self, repo: &RepoRef, number: PrNumber, base: &str) -> Result<PullRequest> {
+        lifecycle::set_base(self, repo, number, base).await
     }
 
     async fn set_auto_merge(
@@ -1550,6 +1575,8 @@ struct FileNode {
 #[derive(Debug, Clone, Deserialize)]
 struct StackNode {
     id: String,
+    #[serde(default)]
+    number: Option<u64>,
     entries: Connection<StackEntry>,
 }
 

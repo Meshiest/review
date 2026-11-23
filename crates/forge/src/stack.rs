@@ -60,6 +60,7 @@ pub fn stack_by_base_branch(target: &PullRequest, candidates: &[PullRequest]) ->
         .collect();
     Stack {
         source: StackSource::BaseBranch,
+        number: None,
         links,
     }
 }

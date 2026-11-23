@@ -471,6 +471,7 @@ impl Forge for GitLab {
         if !native.is_empty() {
             return Ok(Stack {
                 source: StackSource::Native,
+                number: None,
                 links: order_stack(native),
             });
         }
@@ -732,6 +733,10 @@ impl Forge for GitLab {
         draft: bool,
     ) -> Result<PullRequest> {
         lifecycle::set_draft(self, repo, number, draft).await
+    }
+
+    async fn set_base(&self, repo: &RepoRef, number: PrNumber, base: &str) -> Result<PullRequest> {
+        lifecycle::set_base(self, repo, number, base).await
     }
 
     // Kept default: `set_viewed` (no API [L4], viewed state is local).

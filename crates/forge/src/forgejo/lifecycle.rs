@@ -1,6 +1,6 @@
 //! Forgejo pull request lifecycle (REST, `RetryMode::Never` for the writes):
-//! merge, close, reopen, and draft state through the title's `WIP:` prefix,
-//! which is all the API has. Auto-merge (`merge_when_checks_succeed`) is not
+//! merge, close, reopen, the base branch, and draft state through the
+//! title's `WIP:` prefix, which is all the API has. Auto-merge (`merge_when_checks_succeed`) is not
 //! used: [`Capabilities::auto_merge`](crate::Capabilities::auto_merge) is
 //! false.
 
@@ -249,6 +249,24 @@ pub(super) async fn set_state(
             Method::Patch,
             &pull_segments(repo, &n, &[]),
             Some(json!({"state": state})),
+        )
+        .await?;
+    Forge::pull_request(forgejo, repo, number).await
+}
+
+pub(super) async fn set_base(
+    forgejo: &Forgejo,
+    repo: &RepoRef,
+    number: PrNumber,
+    base: &str,
+) -> Result<PullRequest> {
+    let n = number.to_string();
+    forgejo
+        .api
+        .write(
+            Method::Patch,
+            &pull_segments(repo, &n, &[]),
+            Some(json!({"base": base})),
         )
         .await?;
     Forge::pull_request(forgejo, repo, number).await

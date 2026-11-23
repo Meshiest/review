@@ -478,6 +478,10 @@ impl Forge for Forgejo {
         lifecycle::set_draft(self, repo, number, draft).await
     }
 
+    async fn set_base(&self, repo: &RepoRef, number: PrNumber, base: &str) -> Result<PullRequest> {
+        lifecycle::set_base(self, repo, number, base).await
+    }
+
     async fn collaborators(&self, repo: &RepoRef, query: &str) -> Result<Vec<User>> {
         people::collaborators(self, repo, query).await
     }

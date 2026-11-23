@@ -107,6 +107,13 @@ pub struct Capabilities {
     /// requests to groups.
     pub team_reviewers: bool,
     pub stacks: StackSupport,
+    /// A pull request's base branch can be changed
+    /// ([`crate::Forge::set_base`]); a stack merged by the app retargets
+    /// each next pull request onto the trunk with it.
+    pub retarget: bool,
+    /// A native stack merges in one request up to a chosen pull request
+    /// ([`crate::Forge::merge_stack`], GitHub's asynchronous merge [G9]).
+    pub stack_merge: bool,
     /// List endpoints send ETags, so polling can be conditional. Forgejo's
     /// `/pulls` does not; poll it with `updated_at` / `since`.
     pub etag_polling: bool,
@@ -135,6 +142,8 @@ impl Capabilities {
         close_reopen: true,
         team_reviewers: true,
         stacks: StackSupport::Native,
+        retarget: true,
+        stack_merge: true,
         etag_polling: true,
     };
 
@@ -160,6 +169,8 @@ impl Capabilities {
         close_reopen: true,
         team_reviewers: false,
         stacks: StackSupport::Native,
+        retarget: true,
+        stack_merge: false,
         etag_polling: true,
     };
 
@@ -191,6 +202,8 @@ impl Capabilities {
             close_reopen: true,
             team_reviewers: true,
             stacks: StackSupport::BaseBranch,
+            retarget: true,
+            stack_merge: false,
             etag_polling: false,
         }
     }
