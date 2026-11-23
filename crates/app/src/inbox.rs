@@ -46,6 +46,7 @@ use crate::config::SectionKind;
 use crate::model::{
     Inbox, PullRequest, RemovableSection, RepoRef, ReviewStatus, RowReview, SectionState,
 };
+use crate::orgs::{self, Focus};
 use crate::references;
 use crate::settings::InboxSettings;
 use crate::sidebar::{Cursor, ROW, Sidebar, SidebarEvent};
@@ -575,6 +576,8 @@ pub(crate) fn matches_filter(repo: &str, filter: &str) -> bool {
 struct Hiding<'a> {
     /// Hidden repositories.
     repos: &'a InboxSettings,
+    /// The org focus: only repositories of the focused orgs.
+    orgs: &'a Focus,
     /// The filter box's text, lowercased: only repositories containing it.
     filter: &'a str,
     /// Draft pull requests.
@@ -627,6 +630,7 @@ fn section_rows(
             inbox.prs.get(ix).is_some_and(|pr| {
                 let repo = repo_id(&pr.key.repo);
                 !hiding.repos.is_hidden(&repo)
+                    && hiding.orgs.shows(&pr.key.repo)
                     && matches_filter(&repo, hiding.filter)
                     && !(hiding.drafts && pr.state == PrState::Draft)
             })
@@ -1127,6 +1131,7 @@ impl Sidebar {
         let session = self.session.read(cx);
         let (inbox, stacks) = (&session.inbox, session.inbox_stacks());
         let hidden = Self::hidden(cx);
+        let focus = Focus::current(cx);
         let unread = unread_rows(inbox, &hidden, cx);
         let mut out = Vec::new();
         for (section, layout) in self.inbox.sections.iter().enumerate() {
@@ -1139,6 +1144,7 @@ impl Sidebar {
                 self.inbox.group_by_repo,
                 Hiding {
                     repos: &hidden,
+                    orgs: &focus,
                     filter: &self.inbox.filter,
                     drafts: layout.hide_drafts,
                 },
@@ -1610,6 +1616,7 @@ impl Sidebar {
             return String::new();
         };
         let hidden = Self::hidden(cx);
+        let focus = Focus::current(cx);
         let total = spec.items.len();
         let hide_drafts = self.section_hides_drafts(ix);
         let prs = || spec.items.iter().filter_map(|&pr| inbox.prs.get(pr));
@@ -1617,11 +1624,14 @@ impl Sidebar {
         match &spec.state {
             SectionState::Loading => "loading".to_owned(),
             SectionState::Failed(_) => format!("{total} offline"),
-            SectionState::Cached | SectionState::Fresh if !self.inbox.filter.is_empty() => {
+            SectionState::Cached | SectionState::Fresh
+                if !self.inbox.filter.is_empty() || !focus.is_empty() =>
+            {
                 let matching = prs()
                     .filter(|pr| {
                         let repo = repo_id(&pr.key.repo);
                         !hidden.is_hidden(&repo)
+                            && focus.shows(&pr.key.repo)
                             && matches_filter(&repo, &self.inbox.filter)
                             && !(hide_drafts && pr.state == PrState::Draft)
                     })
@@ -1711,6 +1721,14 @@ impl Sidebar {
         let session = self.session.read(cx);
         let (inbox, stacks) = (session.inbox.clone(), session.inbox_stacks());
         let hidden = Self::hidden(cx);
+        let focus = Focus::current(cx);
+        // Pull requests there are, but none of a focused org's.
+        if !focus.is_empty()
+            && !inbox.prs.is_empty()
+            && !inbox.prs.iter().any(|pr| focus.shows(&pr.key.repo))
+        {
+            return orgs::hidden_note("inbox-org-focus-clear", "pull request", cx);
+        }
         let unread = unread_rows(&inbox, &hidden, cx);
         let slots = self.spinners.clone();
         for (ix, list) in self.inbox.lists.clone().into_iter().enumerate() {
@@ -1720,6 +1738,7 @@ impl Sidebar {
                 self.inbox.group_by_repo,
                 Hiding {
                     repos: &hidden,
+                    orgs: &focus,
                     filter: &self.inbox.filter,
                     drafts: self.section_hides_drafts(ix),
                 },
@@ -2280,21 +2299,22 @@ pub fn org_name(owner: &str) -> &str {
     owner.split('/').next().unwrap_or(owner)
 }
 
-/// An org's key in a tree's folds: `host/org`, the org as [`org_name`]
-/// takes it from `owner`, lowercased.
+/// An org's key in a tree's folds and the org focus: `host/org`, the org
+/// as [`org_name`] takes it from `owner`, lowercased.
 #[must_use]
 pub fn org_id(host: &str, owner: &str) -> String {
     format!("{host}/{}", org_name(owner)).to_lowercase()
 }
 
 /// An owner's header in a tree, `indent` in: fold chevron, the owner, its
-/// `host` faint when given, and how many rows it holds. A click calls
-/// `toggle`, which folds or unfolds it.
+/// `host` faint when `show_host`, and how many rows it holds. A click calls
+/// `toggle`, which folds or unfolds it; a right-click focuses its org.
 #[expect(clippy::too_many_arguments, reason = "one header's parts")]
 pub(crate) fn org_row(
     selector: String,
+    host: &str,
     owner: &str,
-    host: Option<&str>,
+    show_host: bool,
     count: usize,
     folded: bool,
     indent: f32,
@@ -2304,6 +2324,7 @@ pub(crate) fn org_row(
     let c = &t.colors;
     let hover = c.hover;
     let on_key = toggle.clone();
+    let (menu_host, menu_owner) = (host.to_owned(), owner.to_owned());
     h_flex()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
@@ -2320,6 +2341,7 @@ pub(crate) fn org_row(
         .key_context(FOLD_CONTEXT)
         .on_click(move |_, _, cx| toggle(cx))
         .on_action(move |_: &ToggleFold, _, cx| on_key(cx))
+        .context_menu(move |m, _, cx| orgs::menu(m, &menu_host, &menu_owner, cx))
         .child(
             Icon::new(if folded {
                 IconName::ChevronRight
@@ -2349,7 +2371,7 @@ pub(crate) fn org_row(
                 .min_w_0()
                 .truncate()
                 .text_color(c.text_faint)
-                .children(host.map(str::to_owned)),
+                .when(show_host, |el| el.child(host.to_owned())),
         )
         .child(
             div()
@@ -2367,7 +2389,7 @@ pub(crate) fn repo_group_row(
     group: &RepoGroup,
     t: &Theme,
     toggle: impl Fn(&mut App) + Clone + 'static,
-    menu: fn(PopupMenu, &RepoRef) -> PopupMenu,
+    menu: fn(PopupMenu, &RepoRef, &App) -> PopupMenu,
 ) -> AnyElement {
     let c = &t.colors;
     let hover = c.hover;
@@ -2431,25 +2453,25 @@ pub(crate) fn repo_group_row(
                         .ghost()
                         .xsmall()
                         .cursor_pointer()
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
-                            menu(m, &more_repo)
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, cx| {
+                            menu(m, &more_repo, cx)
                         }),
                 ),
         )
-        .context_menu(move |m, _, _| menu(m, &menu_repo))
+        .context_menu(move |m, _, cx| menu(m, &menu_repo, cx))
         .into_any_element()
 }
 
 /// A repository group's menu, for a right-click on its header or its "..."
-/// button: hide it, or open it on its forge.
-pub(crate) fn repo_menu(menu: PopupMenu, repo: &RepoRef) -> PopupMenu {
+/// button: hide it, open it on its forge, or focus its org.
+pub(crate) fn repo_menu(menu: PopupMenu, repo: &RepoRef, cx: &App) -> PopupMenu {
     let id = repo_id(repo);
     let menu = menu.item(
         PopupMenuItem::new("Hide this repository").on_click(move |_, _, cx| {
             Sidebar::global(cx).update(cx, |this, cx| this.set_repo_hidden(&id, true, cx));
         }),
     );
-    forge_menu(menu, repo)
+    orgs::repo_menu(menu, repo, cx)
 }
 
 /// A menu's item opening `repo` on its forge.
@@ -2606,9 +2628,10 @@ mod tests {
                 repos.len() >= 2
             })
             .expect("a fixture section with two repositories");
-        let none = InboxSettings::default();
+        let (none, all) = (InboxSettings::default(), Focus::default());
         let hiding = |repos| Hiding {
             repos,
+            orgs: &all,
             filter: "",
             drafts: false,
         };
@@ -2660,9 +2683,10 @@ mod tests {
             .iter()
             .position(|s| stack.iter().all(|ix| s.items.contains(ix)))
             .expect("a section with the whole stack");
-        let none = InboxSettings::default();
+        let (none, all) = (InboxSettings::default(), Focus::default());
         let hiding = Hiding {
             repos: &none,
+            orgs: &all,
             filter: "",
             drafts: false,
         };
@@ -2724,9 +2748,11 @@ mod tests {
             .expect("a fixture draft");
         inbox.sections[0].items.insert(0, draft);
         let (none, folded) = (InboxSettings::default(), HashSet::new());
+        let all = Focus::default();
         let rows = |drafts| {
             let hiding = Hiding {
                 repos: &none,
+                orgs: &all,
                 filter: "",
                 drafts,
             };

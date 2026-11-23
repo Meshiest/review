@@ -21,11 +21,12 @@ use theme::Theme;
 
 use super::Repos;
 use crate::inbox::{
-    ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, ToggleFold, forge_menu,
-    group_toggle as group_switch, header_row, matches_filter, org_id, org_name, org_row, repo_id,
+    ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, ToggleFold, group_toggle as group_switch,
+    header_row, matches_filter, org_id, org_name, org_row, repo_id,
 };
 use crate::issues::Issues;
 use crate::model::SectionState;
+use crate::orgs::{self, Focus};
 use crate::session::Session;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::ui;
@@ -74,11 +75,19 @@ pub fn observe<T: 'static>(cx: &mut Context<T>) -> Vec<Subscription> {
 }
 
 /// What the section's tab says after its name: how many repositories it
-/// lists.
+/// lists, those of the focused orgs while some are.
 #[must_use]
 pub fn note(cx: &App) -> String {
+    let focus = Focus::current(cx);
     Repos::try_global(cx)
-        .map(|repos| repos.read(cx).known(cx).len().to_string())
+        .map(|repos| {
+            let known = repos.read(cx).known(cx);
+            known
+                .iter()
+                .filter(|repo| focus.shows(repo))
+                .count()
+                .to_string()
+        })
         .unwrap_or_default()
 }
 
@@ -174,12 +183,14 @@ impl Repos {
         cx.notify();
     }
 
-    /// The repositories the section lists: those the filter leaves in.
+    /// The repositories the section lists: those of the focused orgs (all
+    /// when none is) that the filter leaves in.
     #[must_use]
     pub fn listed(&self, cx: &App) -> Vec<RepoRef> {
+        let focus = Focus::current(cx);
         self.known(cx)
             .into_iter()
-            .filter(|repo| matches_filter(&repo_id(repo), &self.ui.text))
+            .filter(|repo| focus.shows(repo) && matches_filter(&repo_id(repo), &self.ui.text))
             .collect()
     }
 }
@@ -233,6 +244,10 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
     };
     let this = repos.read(cx);
     let listed = this.listed(cx);
+    let focus = Focus::current(cx);
+    if listed.is_empty() && !focus.is_empty() && !this.known(cx).is_empty() {
+        return orgs::hidden_note("repos-org-focus-clear", "repository", cx);
+    }
     if listed.is_empty() {
         let note = if this.ui.text.is_empty() {
             "No repositories yet: add a forge or a repository to the config"
@@ -304,8 +319,9 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
             };
             rows.push(org_row(
                 format!("repos-org-{host}/{owner}"),
+                host,
                 owner,
-                None,
+                false,
                 list.len(),
                 folded,
                 GROUP_INDENT,
@@ -360,7 +376,7 @@ fn row(repo: &RepoRef, on: bool, depth: u8, repos: &Entity<Repos>, t: &Theme) ->
         .when(on, |el| el.bg(c.selected))
         .hover(move |s| s.bg(hover))
         .on_click(move |_, _, cx| repos.update(cx, |repos, cx| repos.show(&open, cx)))
-        .context_menu(move |m, _, _| forge_menu(m, &menu))
+        .context_menu(move |m, _, cx| orgs::repo_menu(m, &menu, cx))
         .child(
             Icon::new(IconName::BookMarked)
                 .size(px(13.0))

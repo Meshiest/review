@@ -716,7 +716,12 @@ impl Sidebar {
 
         let session = self.session.read(cx);
         match section {
-            Section::Inbox => return format!("{} open", session.inbox.prs.len()),
+            Section::Inbox => {
+                let focus = crate::orgs::Focus::current(cx);
+                let shown = session.inbox.prs.iter();
+                let shown = shown.filter(|pr| focus.shows(&pr.key.repo)).count();
+                return format!("{shown} open");
+            }
             Section::Repos => return self.repos_note(cx),
             Section::Workspaces | Section::Hosts => return crate::remotes::note(section, cx),
             Section::Issues => return crate::issues::inbox::note(cx),

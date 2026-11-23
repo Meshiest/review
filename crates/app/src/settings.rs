@@ -26,6 +26,7 @@ const HEADER: &str = "# review settings. The settings panel (Ctrl+,) writes this
                       #   theme   a theme family, such as \"Vercel\" or one of your own\n\
                       #   mode    \"system\", \"dark\" or \"light\"\n\
                       #   load_gravatar   true to fetch Gravatar avatars (a third party; GitLab uses it)\n\
+                      #   focused_orgs   \"host/owner\" of the orgs the views show alone (the org picker)\n\
                       #   [notifications]: enabled, watch_mine and one switch per kind of toast\n\
                       #   [inbox] hidden_repos: \"host/owner/name\" of repositories the inbox hides;\n\
                       #     mark_seen_on_open, mark_reviewed_when_viewed, unread_first and\n\
@@ -108,6 +109,11 @@ pub struct Settings {
     /// Whether avatars may load from Gravatar, which is not the forge's own
     /// host. Off until the user turns it on.
     pub load_gravatar: bool,
+    /// `host/owner` of each focused org, lowercased and sorted: the Merges
+    /// inbox, the Issues section and the Repositories list show only their
+    /// repositories. Empty shows every one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub focused_orgs: Vec<String>,
     #[serde(skip_serializing_if = "FontOverride::is_empty")]
     pub interface_font: FontOverride,
     #[serde(skip_serializing_if = "FontOverride::is_empty")]
@@ -318,6 +324,7 @@ impl Default for Settings {
             theme: default_theme(),
             mode: ModeSetting::System,
             load_gravatar: false,
+            focused_orgs: Vec::new(),
             interface_font: FontOverride::default(),
             buffer_font: FontOverride::default(),
             notifications: NotificationSettings::default(),
@@ -405,7 +412,11 @@ impl Settings {
                 .map(|span| text[..span.start].matches('\n').count() + 1),
         })?;
         // Kept sorted and unique for the lookups; a hand edit may not be.
+        for org in &mut settings.focused_orgs {
+            *org = org.to_lowercase();
+        }
         for list in [
+            &mut settings.focused_orgs,
             &mut settings.inbox.hidden_repos,
             &mut settings.remotes.hidden_hosts,
         ] {
@@ -672,6 +683,7 @@ mod tests {
             theme: "vercel".into(),
             mode: ModeSetting::Light,
             load_gravatar: true,
+            focused_orgs: vec!["github.com/acme".into(), "gitlab.com/acme".into()],
             interface_font: FontOverride {
                 family: Some("Segoe UI".into()),
                 size: Some(14.0),
@@ -790,6 +802,23 @@ hidden_repos = ["z/y/x", "a/b/c", "z/y/x"]
         assert_eq!(inbox.hidden_repos, ["a/b/c", "m/n/o", "z/y/x"]);
         assert!(inbox.set_hidden("a/b/c", false));
         assert_eq!(inbox.hidden_repos, ["m/n/o", "z/y/x"]);
+    }
+
+    #[test]
+    fn focused_orgs_are_lowercased_sorted_and_unique() {
+        let text = "focused_orgs = [\"gitlab.com/Acme\", \"github.com/acme\", \"GitLab.com/acme\"]";
+        let settings = Settings::parse(text).unwrap();
+        assert_eq!(
+            settings.focused_orgs,
+            ["github.com/acme", "gitlab.com/acme"]
+        );
+        assert!(
+            !Settings::default()
+                .render()
+                .lines()
+                .any(|line| line.starts_with("focused_orgs")),
+            "no focus writes no key"
+        );
     }
 
     #[test]

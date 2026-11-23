@@ -131,6 +131,10 @@ pub struct Shell {
     key_help: Option<KeyHelp>,
     /// The activity list over the status bar is open.
     activity: bool,
+    /// The title bar's org picker is open.
+    org_picker: bool,
+    /// Where the org picker's button was last drawn.
+    org_button: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// The tab brought forward last, which `Ctrl+W` closes when no tab
     /// has focus.
     last_shown: Option<PanelId>,
@@ -316,6 +320,8 @@ impl Shell {
             save_task: None,
             key_help: None,
             activity: false,
+            org_picker: false,
+            org_button: std::rc::Rc::default(),
             last_shown: None,
             last_pr_panel: None,
             palette: None,
@@ -1662,11 +1668,44 @@ impl Shell {
     }
 
     fn app_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = cx.weak_entity();
+        let toggle = move |_: &mut Window, cx: &mut App| {
+            shell.update(cx, |this, cx| this.toggle_org_picker(cx)).ok();
+        };
+        let shell = cx.weak_entity();
+        let close = move |_: &mut Window, cx: &mut App| {
+            shell
+                .update(cx, |this, cx| {
+                    this.org_picker = false;
+                    cx.notify();
+                })
+                .ok();
+        };
         h_flex()
             .size_full()
             .items_center()
+            .gap(px(16.0))
             .pr(px(12.0))
             .child(ui::wordmark(cx, "review"))
+            .child(crate::orgs::picker(
+                self.org_picker,
+                &self.org_button,
+                toggle,
+                close,
+                cx,
+            ))
+    }
+
+    /// Opens the title bar's org picker, or closes it.
+    pub fn toggle_org_picker(&mut self, cx: &mut Context<Self>) {
+        self.org_picker = !self.org_picker;
+        cx.notify();
+    }
+
+    /// Whether the title bar's org picker is open.
+    #[must_use]
+    pub fn is_org_picker_open(&self) -> bool {
+        self.org_picker
     }
 
     fn empty_main(&self, cx: &App) -> impl IntoElement {

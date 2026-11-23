@@ -146,8 +146,8 @@ fn grouping_by_repo_folds_and_hides_repositories(cx: &mut TestAppContext) {
         shell.menu_items().is_some(),
         "the ... button opens the menu"
     );
-    // "Hide this repository", then "Open on the forge".
-    shell.click_menu_item(0, 2);
+    // "Hide this repository", "Open on the forge", then "Focus org acme".
+    shell.click_menu_item(0, 3);
     assert_eq!(hidden(&mut shell), [repo_id(&key.repo)]);
     assert!(!shell.drawn("inbox-row-1288"), "hidden from every section");
     let session = shell.session();

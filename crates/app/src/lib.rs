@@ -38,6 +38,7 @@ pub mod machines;
 pub mod model;
 pub mod notify;
 pub mod opener;
+pub mod orgs;
 pub mod palette;
 pub mod panels;
 pub mod people;

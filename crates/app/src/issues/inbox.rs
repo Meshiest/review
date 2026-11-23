@@ -27,9 +27,10 @@ use theme::Theme;
 use super::{IssueKey, Issues};
 use crate::inbox::{
     ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, RepoGroup, ToggleFold, by_repo,
-    forge_menu, group_toggle as group_switch, header_row, matches_filter, org_id, org_name,
-    org_row, repo_group_row,
+    group_toggle as group_switch, header_row, matches_filter, org_id, org_name, org_row,
+    repo_group_row,
 };
+use crate::orgs::{self, Focus};
 use crate::session::OpenMode;
 use crate::side_column::item_style;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -88,11 +89,17 @@ pub fn observe<T: 'static>(cx: &mut Context<T>) -> Vec<Subscription> {
 }
 
 /// What the section's tab says after its name: how many open issues it
-/// lists, each once.
+/// lists, each once; those of the focused orgs while some are.
 #[must_use]
 pub fn note(cx: &App) -> String {
+    let focus = Focus::current(cx);
     Issues::try_global(cx)
-        .map(|issues| format!("{} open", issues.read(cx).inbox().issues.len()))
+        .map(|issues| {
+            let inbox = issues.read(cx).inbox();
+            let shown = inbox.issues.iter();
+            let shown = shown.filter(|issue| focus.shows(&issue.repo)).count();
+            format!("{shown} open")
+        })
         .unwrap_or_default()
 }
 
@@ -252,10 +259,12 @@ impl Issues {
         self.ui.folded.iter().any(|folded| folded.as_ref() == title)
     }
 
-    /// Whether `issue` passes the filter box.
-    fn shown(&self, issue: &Issue) -> bool {
-        matches_filter(&issue.repo.path(), &self.ui.text)
-            || issue.title.to_lowercase().contains(&self.ui.text)
+    /// Whether `issue` is of a focused org (any, when `focus` is empty)
+    /// and passes the filter box.
+    fn shown(&self, issue: &Issue, focus: &Focus) -> bool {
+        focus.shows(&issue.repo)
+            && (matches_filter(&issue.repo.path(), &self.ui.text)
+                || issue.title.to_lowercase().contains(&self.ui.text))
     }
 }
 
@@ -331,11 +340,18 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         return ui::empty_note(cx, "No issue sections: add a forge to the config")
             .into_any_element();
     }
+    let focus = Focus::current(cx);
+    if !focus.is_empty()
+        && !inbox.issues.is_empty()
+        && !inbox.issues.iter().any(|issue| focus.shows(&issue.repo))
+    {
+        return orgs::hidden_note("issues-org-focus-clear", "issue", cx);
+    }
     if this.ui.group_by_repo || this.ui.group_by_org {
-        return tree(&issues, t, cx);
+        return tree(&issues, &focus, t, cx);
     }
     let focused = this.focused().cloned();
-    let filtering = !this.ui.text.is_empty();
+    let filtering = !this.ui.text.is_empty() || !focus.is_empty();
     let mut blocks = Vec::new();
     for (ix, section) in inbox.sections.iter().enumerate() {
         let collapsed = this.is_section_folded(&section.title);
@@ -343,7 +359,7 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
             .items
             .iter()
             .filter_map(|&item| inbox.issues.get(item))
-            .filter(|issue| this.shown(issue))
+            .filter(|issue| this.shown(issue, &focus))
             .collect();
         let note = match &section.state {
             crate::model::SectionState::Loading => "loading".to_owned(),
@@ -420,13 +436,13 @@ fn nothing(filtering: bool, t: &Theme) -> AnyElement {
 /// appears, and under it, unless folded, its repositories or its issues; by
 /// repository alone, the repositories. Each issue shows once however many
 /// sections list it.
-fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
+fn tree(issues: &Entity<Issues>, focus: &Focus, t: &Theme, cx: &App) -> AnyElement {
     let this = issues.read(cx);
     let inbox = this.inbox().clone();
     let shown: Vec<&Issue> = inbox
         .issues
         .iter()
-        .filter(|issue| this.shown(issue))
+        .filter(|issue| this.shown(issue, focus))
         .collect();
     let mut rows = Vec::new();
     if this.ui.group_by_org {
@@ -450,8 +466,9 @@ fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
             };
             rows.push(org_row(
                 format!("issue-org-{host}/{owner}"),
+                &host,
                 &owner,
-                Some(&host),
+                true,
                 list.len(),
                 folded,
                 0.0,
@@ -511,7 +528,7 @@ fn repo_rows(
             },
             t,
             toggle,
-            forge_menu,
+            orgs::repo_menu,
         );
         rows.push(
             div()

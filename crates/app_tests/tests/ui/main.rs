@@ -32,6 +32,7 @@ mod isolation;
 mod issues;
 mod job_menus;
 mod navigation;
+mod org_focus;
 mod palette;
 mod pipelines;
 mod repos;

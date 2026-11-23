@@ -39,6 +39,7 @@ fn changed() -> Settings {
         theme: "vercel".into(),
         mode: ModeSetting::Light,
         load_gravatar: true,
+        focused_orgs: vec!["github.com/acme".into()],
         interface_font: FontOverride {
             family: Some("Segoe UI".into()),
             size: Some(14.0),
