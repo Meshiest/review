@@ -196,6 +196,9 @@ pub enum ThreadStyle {
 #[serde(default, deny_unknown_fields)]
 pub struct ConversationSettings {
     pub threads: ThreadStyle,
+    /// Resolved inline threads are left out of the Activity list.
+    #[serde(skip_serializing_if = "is_false")]
+    pub hide_resolved: bool,
 }
 
 impl ConversationSettings {
@@ -691,6 +694,7 @@ mod tests {
             },
             conversation: ConversationSettings {
                 threads: ThreadStyle::Compact,
+                hide_resolved: true,
             },
             diff: DiffSettings {
                 split_ratio: Some(0.625),

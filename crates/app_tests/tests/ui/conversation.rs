@@ -236,14 +236,65 @@ fn the_compact_toggle_keeps_one_row_per_thread_and_is_saved(cx: &mut TestAppCont
     assert!(!shell.drawn(&format!("inline-thread-{id}")));
     shell.click_named(&format!("inline-row-{id}"));
     assert!(
-        shell.panel_of(41, PanelKind::Diff).is_some(),
-        "a compact row still jumps to the diff"
+        shell.drawn(&format!("inline-thread-{id}")),
+        "clicking a compact row unfolds it"
     );
+    assert!(
+        shell.panel_of(41, PanelKind::Diff).is_none(),
+        "without opening the diff"
+    );
+    // A spot on the header's bar clear of its path and its Jump to line.
+    let jump = shell.bounds_of(String::leak(format!("jump-{id}")));
+    shell.click_at(point(jump.left() - px(4.0), jump.center().y));
+    assert!(
+        shell.drawn(&format!("inline-row-{id}")),
+        "clicking the open card's header folds it"
+    );
+    assert!(shell.panel_of(41, PanelKind::Diff).is_none());
 
-    shell.show(41, PanelKind::Conversation, OpenMode::Permanent);
     shell.click("thread-style-0");
     assert_eq!(style(&mut shell), ThreadStyle::Expanded);
-    assert!(shell.drawn(&format!("inline-thread-{id}")));
+}
+
+#[gpui::test]
+fn hide_resolved_leaves_resolved_threads_out_and_is_saved(cx: &mut TestAppContext) {
+    let mut shell = open(41, cx);
+    let threads = threads(&mut shell);
+    let resolved = threads
+        .iter()
+        .find(|t| t.anchor.is_some() && t.is_resolved())
+        .expect("#41 has a resolved inline thread")
+        .id
+        .to_string();
+    let open = threads
+        .iter()
+        .find(|t| t.anchor.is_some() && !t.is_resolved())
+        .expect("#41 has an open inline thread")
+        .id
+        .to_string();
+    let hidden = |shell: &mut ShellWindow| {
+        shell.update(|_, cx| {
+            cx.global::<Appearance>()
+                .settings
+                .conversation
+                .hide_resolved
+        })
+    };
+    assert!(!hidden(&mut shell), "resolved threads show by default");
+    assert!(shell.drawn(&format!("inline-row-{resolved}")));
+
+    shell.click("hide-resolved");
+    assert!(hidden(&mut shell), "saved in settings");
+    assert!(!shell.drawn(&format!("inline-row-{resolved}")));
+    assert!(!shell.drawn(&format!("inline-thread-{resolved}")));
+    assert!(
+        shell.drawn(&format!("inline-thread-{open}")),
+        "open threads stay"
+    );
+
+    shell.click("hide-resolved");
+    assert!(!hidden(&mut shell));
+    assert!(shell.drawn(&format!("inline-row-{resolved}")));
 }
 
 /// The element number the app gives a comment's suggestion buttons.
