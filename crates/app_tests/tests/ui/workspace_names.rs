@@ -264,3 +264,58 @@ fn open_terminal_starts_a_shell_in_the_rows_directory(cx: &mut TestAppContext) {
         shell.update(|_, cx| view.update(cx, |view, cx| view.close(cx)));
     }
 }
+
+/// A save before the config's workspaces are in would write the new one
+/// alone over the file's, so it is refused until they load.
+#[gpui::test]
+fn nothing_is_saved_before_the_configs_workspaces_load(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("workspaces-not-loaded");
+    let file = scratch.join("config.toml");
+    let kept = "[[workspaces]]
+name = \"kept\"
+machine = \"local\"
+path = \"C:/src\"
+";
+    std::fs::write(&file, kept).unwrap();
+    let workspaces = cx.update(|cx| Workspaces::install(Storage::File(file.clone()), cx));
+    let entry = |name: &str| WorkspaceEntry {
+        name: name.to_owned(),
+        machine: "local".to_owned(),
+        path: "C:/new".to_owned(),
+        ..WorkspaceEntry::default()
+    };
+    workspaces.update(cx, |workspaces, cx| {
+        workspaces.save_entry(None, entry("new"), cx);
+    });
+    cx.run_until_parked();
+    workspaces.read_with(cx, |workspaces, _| {
+        assert!(
+            matches!(workspaces.state(), SaveState::Failed(why) if why.contains("not loaded")),
+            "{:?}",
+            workspaces.state()
+        );
+        assert!(workspaces.saved().is_empty());
+    });
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        kept,
+        "the file is untouched"
+    );
+
+    let loaded = Config::parse(kept).unwrap().workspaces;
+    workspaces.update(cx, |workspaces, cx| {
+        workspaces.loaded(loaded, cx);
+        workspaces.save_entry(None, entry("new"), cx);
+    });
+    cx.run_until_parked();
+    let names: Vec<String> = app::workspaces::read_file(&file)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["kept", "new"],
+        "once loaded, a save keeps the others"
+    );
+}

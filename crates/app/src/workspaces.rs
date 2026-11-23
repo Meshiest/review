@@ -88,6 +88,9 @@ pub struct Workspaces {
     requested: Option<WorkspaceEntry>,
     /// Counts loads from the config, which rebuild the settings rows.
     epoch: u64,
+    /// The config's workspaces are in: a save rewrites every one of them,
+    /// so none is written before.
+    ready: bool,
     _save: Option<Task<()>>,
 }
 
@@ -148,6 +151,7 @@ impl Workspaces {
     /// Installs the global, empty until [`Self::loaded`], saving to
     /// `storage`.
     pub fn install(storage: Storage, cx: &mut App) -> Entity<Self> {
+        let ready = storage == Storage::Memory;
         let workspaces = cx.new(|_| Self {
             saved: Vec::new(),
             wanted: Vec::new(),
@@ -158,6 +162,7 @@ impl Workspaces {
             next_id: 0,
             requested: None,
             epoch: 0,
+            ready,
             _save: None,
         });
         cx.set_global(WorkspacesHandle(workspaces.clone()));
@@ -181,6 +186,7 @@ impl Workspaces {
             .collect();
         self.wanted.clone_from(&self.saved);
         self.epoch += 1;
+        self.ready = true;
         cx.notify();
     }
 
@@ -201,7 +207,9 @@ impl Workspaces {
             .background_executor()
             .spawn(async move { read_file(&path) });
         cx.spawn(async move |this, cx| match read.await {
-            Ok(entries) if entries.is_empty() => {}
+            Ok(entries) if entries.is_empty() => {
+                this.update(cx, |this, _| this.ready = true).ok();
+            }
             Ok(entries) => {
                 this.update(cx, |this, cx| this.loaded(entries, cx)).ok();
             }
@@ -437,6 +445,14 @@ impl Workspaces {
     /// Writes `wanted` to the file in the background; a change made while
     /// one write runs is written after it.
     fn write(&mut self, cx: &mut Context<Self>) {
+        if !self.ready {
+            self.state = SaveState::Failed(
+                "Not saved: the config's workspaces have not loaded yet.".to_owned(),
+            );
+            self.wanted.clone_from(&self.saved);
+            cx.notify();
+            return;
+        }
         self.move_preferences(cx);
         let path = match &self.storage {
             Storage::File(path) => path.clone(),

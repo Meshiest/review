@@ -344,6 +344,11 @@ pub fn init(cx: &mut App, setup: &Setup) {
     cx.set_global(panels::DemoComposer(setup.demo_composer));
     keep_drafts_on_quit(cx);
 
+    // Before the live start: with the config read before the window, it
+    // hands these their parts at once.
+    let storage = workspaces::storage(setup.fixtures, setup.settings_path.as_deref());
+    let workspaces = workspaces::Workspaces::install(storage, cx);
+    claude_review::AgentReview::install(setup.fixtures, cx);
     let session = if setup.fixtures {
         avatars.attach_fixtures();
         if let Some(path) = setup.settings_path.clone() {
@@ -363,14 +368,11 @@ pub fn init(cx: &mut App, setup: &Setup) {
     subscriptions::Subscriptions::install(session.clone(), cx);
     issues::Issues::install(setup.fixtures, cx);
     terminals::Terminals::install(setup.fixtures, cx);
-    let storage = workspaces::storage(setup.fixtures, setup.settings_path.as_deref());
-    let workspaces = workspaces::Workspaces::install(storage, cx);
     remotes::Remotes::install(cx);
     repos::Repos::install(setup.fixtures, cx);
     if setup.fixtures {
         workspaces.update(cx, workspaces::Workspaces::load_file_in_background);
     }
-    claude_review::AgentReview::install(setup.fixtures, cx);
     if setup.demo_composer {
         session.update(cx, |session, cx| {
             session.seed_conversation(Some(panels::DEMO_COMPOSER_TEXT), cx);
