@@ -2689,13 +2689,16 @@ mod tests {
             author: SharedString::default(),
             author_avatar: None,
             ci: CiState::None,
+            state: forge::model::PrState::Open,
             head: format!("b{n}").into(),
             base: format!("b{}", n - 1).into(),
+            head_sha: None,
         };
         // Bottom first: 1 sits on the trunk, 3 is the top.
         let stack = Stack {
             members: vec![member(1), member(2), member(3)],
             base: "main".into(),
+            ..Stack::default()
         };
         assert_eq!(
             stack_neighbor(&stack, &key(3), StackStep::Down),

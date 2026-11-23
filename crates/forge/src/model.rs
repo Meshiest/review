@@ -993,6 +993,17 @@ impl MergeOptions {
     }
 }
 
+/// How a merge of a whole stack in one request ended
+/// ([`crate::Forge::merge_stack`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackMerge {
+    /// Every pull request up to the one asked for is merged.
+    Merged,
+    /// They joined the base branch's merge queue and merge from there.
+    Queued,
+}
+
 /// One row of the CI list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRun {
@@ -1151,6 +1162,9 @@ pub struct StackLink {
     pub state: PrState,
     pub head: String,
     pub base: String,
+    /// Its head commit, where the forge says; a stack merge lands exactly it.
+    #[serde(default)]
+    pub head_sha: Option<Sha>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1165,6 +1179,10 @@ pub enum StackSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stack {
     pub source: StackSource,
+    /// The forge's number for a native stack (GitHub's "Stack #774");
+    /// `None` for a derived one or where the forge has none.
+    #[serde(default)]
+    pub number: Option<u64>,
     /// Bottom (nearest the trunk) first. Includes the pull request asked
     /// about; a pull request that is not stacked is a stack of one.
     pub links: Vec<StackLink>,

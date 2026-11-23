@@ -248,6 +248,13 @@ async fn the_stack_follows_base_branches() {
     assert_eq!(heads, ["stack-1", "stack-2", "stack-3"]);
     assert_eq!(bases, ["main", "stack-1", "stack-2"]);
     assert!(stack.links.iter().all(|l| l.state == PrState::Open));
+    assert!(
+        stack.links.iter().all(|l| l
+            .head_sha
+            .as_ref()
+            .is_some_and(|sha| sha.as_str().len() == 40)),
+        "each one's head, which a stack merge pins: {stack:?}"
+    );
 
     let (alone, numbers) = numbers_of(4).await;
     assert_eq!(numbers, [4]);
@@ -740,7 +747,8 @@ async fn a_native_stack_wins_over_the_base_branch_rule() {
             node["stack"] = json!({"id": "S_1", "entries": page(vec![json!({
                 "position": 2,
                 "pullRequest": {"number": 11, "title": "B", "state": "OPEN", "isDraft": true,
-                                "headRefName": "feat-b", "baseRefName": "feat-a"},
+                                "headRefName": "feat-b", "headRefOid": "b".repeat(40),
+                                "baseRefName": "feat-a"},
             })], Some("e1"))});
             on_pr(node)
         }
@@ -762,4 +770,14 @@ async fn a_native_stack_wins_over_the_base_branch_rule() {
     assert_eq!(stack.source, StackSource::Native);
     let links: Vec<(u64, PrState)> = stack.links.iter().map(|l| (l.number.0, l.state)).collect();
     assert_eq!(links, [(10, PrState::Merged), (11, PrState::Draft)]);
+    let heads: Vec<Option<String>> = stack
+        .links
+        .iter()
+        .map(|l| l.head_sha.as_ref().map(|sha| sha.as_str().to_owned()))
+        .collect();
+    assert_eq!(
+        heads,
+        [None, Some("b".repeat(40))],
+        "an entry without its head (an older answer) reads as unknown"
+    );
 }

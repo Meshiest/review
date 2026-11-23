@@ -740,3 +740,133 @@ async fn forgejo_has_no_auto_merge() {
         .unwrap_err();
     assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
 }
+
+// ---- stacks -------------------------------------------------------------------
+
+/// A REST exchange on the GitHub sandbox answering `body` with `status`.
+fn github_rest(
+    method: Method,
+    path: &str,
+    sent: Option<Value>,
+    status: u16,
+    body: Value,
+) -> Exchange {
+    Exchange {
+        request: forge::record::RecordedRequest {
+            method,
+            path: format!("/repos/Lovelace/review-sandbox/{path}"),
+            query: Vec::new(),
+            operation: None,
+            variables: None,
+            body: sent,
+        },
+        response: forge::record::RecordedResponse {
+            status,
+            headers: Default::default(),
+            body: RecordedBody::Json(body),
+        },
+    }
+}
+
+/// A stack merge up to #7 that the forge answers `pending`, then `last` on
+/// the looks at it.
+async fn github_stack_merge(
+    last: Value,
+) -> (forge::Result<forge::model::StackMerge>, Arc<Counting>) {
+    let pending = json!({"status": "pending", "details": {"message": "Merging", "uuid": "u-1"}});
+    let cassette = Cassette {
+        exchanges: vec![
+            github_rest(
+                Method::Put,
+                "pulls/7/merge-async",
+                Some(json!({"merge_method": "rebase", "sha": "abc"})),
+                202,
+                pending.clone(),
+            ),
+            github_rest(Method::Get, "pulls/7/merge-async/u-1", None, 200, pending),
+            github_rest(Method::Get, "pulls/7/merge-async/u-1", None, 200, last),
+        ],
+    };
+    let transport = Counting::named("stack-merge", cassette);
+    let github = GitHub::connect(client(ForgeKind::GitHub, transport.clone()))
+        .await
+        .unwrap()
+        .with_poll_interval(Duration::ZERO);
+    let options = MergeOptions::new(MergeMethod::Rebase, Sha::new("abc"));
+    let result = github
+        .merge_stack(&sandbox(ForgeKind::GitHub), PrNumber(7), &options)
+        .await;
+    (result, transport)
+}
+
+#[tokio::test]
+async fn github_merges_a_stack_in_the_background_and_looks_until_it_lands() {
+    let (result, transport) =
+        github_stack_merge(json!({"status": "merged", "details": {"sha": "m1"}})).await;
+    assert_eq!(result.unwrap(), forge::model::StackMerge::Merged);
+    assert!(transport.replay.unused().is_empty());
+    let sent = transport.sent();
+    assert_eq!(sent.len(), 3, "the merge and two looks: {sent:#?}");
+    assert_eq!(sent[0].method, Method::Put);
+    assert_eq!(sent[0].retry, RetryMode::Never, "the merge is never resent");
+
+    let (result, _) = github_stack_merge(json!({"status": "enqueued", "details": {}})).await;
+    assert_eq!(result.unwrap(), forge::model::StackMerge::Queued);
+}
+
+#[tokio::test]
+async fn a_failed_github_stack_merge_is_the_error_with_the_forge_reason() {
+    let (result, _) = github_stack_merge(json!({"status": "failed",
+        "details": {"message": "Required status check \"ci\" is failing"}}))
+    .await;
+    let err = result.unwrap_err();
+    assert!(err.to_string().contains("Required status check"), "{err}");
+}
+
+#[tokio::test]
+async fn github_retargets_through_update_pull_request() {
+    let mut recorded = cassette(ForgeKind::GitHub);
+    let number = scratch_numbers(&recorded).closed;
+    let mut update = recorded
+        .exchanges
+        .iter()
+        .find(|e| e.request.operation.as_deref() == Some("ClosePullRequest"))
+        .cloned()
+        .expect("a recorded close");
+    update.request.operation = Some("UpdatePullRequest".to_owned());
+    if let Some(vars) = update.request.variables.as_mut() {
+        vars["baseRefName"] = json!("main");
+    }
+    if let Some(value) = response_json(&mut update)
+        && let Some(data) = value.get_mut("data").and_then(Value::as_object_mut)
+        && let Some(payload) = data.remove("closePullRequest")
+    {
+        data.insert("updatePullRequest".to_owned(), payload);
+    }
+    recorded.exchanges.push(update);
+    let transport = Counting::new(recorded);
+    let forge = backend(ForgeKind::GitHub, transport.clone()).await;
+    assert!(forge.capabilities().retarget);
+    let pr = forge
+        .set_base(&sandbox(ForgeKind::GitHub), number, "main")
+        .await
+        .unwrap();
+    assert_eq!(pr.number, number);
+    let writes: Vec<Sent> = transport.sent().into_iter().filter(|s| s.write).collect();
+    assert_eq!(writes.len(), 1, "{writes:#?}");
+    assert_eq!(writes[0].retry, RetryMode::Never);
+}
+
+#[tokio::test]
+async fn only_github_merges_a_stack_in_one_request() {
+    for kind in [ForgeKind::GitLab, ForgeKind::Forgejo] {
+        let forge = backend(kind, Counting::new(cassette(kind))).await;
+        assert!(!forge.capabilities().stack_merge, "{kind}");
+        let options = MergeOptions::new(MergeMethod::Merge, Sha::new("abc"));
+        let err = forge
+            .merge_stack(&sandbox(kind), PrNumber(1), &options)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Unsupported { .. }), "{kind}: {err:?}");
+    }
+}

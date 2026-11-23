@@ -12,8 +12,9 @@ use forge::model::{
 };
 use gpui::{Context, SharedString};
 
-use crate::model::{PrKey, PullRequest};
+use crate::model::{PrKey, PrNumber, PullRequest};
 use crate::session::{OpenPr, Session};
+use crate::stack_merge::StackProgress;
 
 /// A forge read that may not have answered yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,10 +54,31 @@ pub enum Action {
         head: Sha,
     },
     CancelAutoMerge,
+    /// Merges the stack from the bottom up to this pull request:
+    /// `members` bottom first, ending with it, into `base`, each at the
+    /// head it was confirmed at, as above. `native` merges them in one
+    /// request where the forge can ([`Capabilities::stack_merge`]).
+    MergeStack {
+        method: MergeMethod,
+        delete_branch: bool,
+        members: Vec<StackPin>,
+        base: SharedString,
+        native: bool,
+    },
     Close,
     Reopen,
     /// `true` converts to draft, `false` marks it ready.
     SetDraft(bool),
+}
+
+/// One pull request of a stack merge as it was confirmed: the head commit
+/// it must still be at when its turn comes, and its head branch, which the
+/// one above must still sit on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackPin {
+    pub number: PrNumber,
+    pub head: Sha,
+    pub branch: SharedString,
 }
 
 impl Action {
@@ -65,7 +87,7 @@ impl Action {
     pub fn needs_confirm(&self) -> bool {
         matches!(
             self,
-            Self::Merge { .. } | Self::AutoMerge { .. } | Self::Close
+            Self::Merge { .. } | Self::AutoMerge { .. } | Self::MergeStack { .. } | Self::Close
         )
     }
 
@@ -76,6 +98,7 @@ impl Action {
             Self::Merge { .. } => "Merge",
             Self::AutoMerge { .. } => "Merge when checks pass",
             Self::CancelAutoMerge => "Cancel auto-merge",
+            Self::MergeStack { .. } => "Merge stack",
             Self::Close => "Close",
             Self::Reopen => "Reopen",
             Self::SetDraft(true) => "Convert to draft",
@@ -88,6 +111,7 @@ impl Action {
     pub fn head(&self) -> Option<&Sha> {
         match self {
             Self::Merge { head, .. } | Self::AutoMerge { head, .. } => Some(head),
+            Self::MergeStack { members, .. } => members.last().map(|pin| &pin.head),
             _ => None,
         }
     }
@@ -131,6 +155,33 @@ impl Action {
                     method_phrase(*method)
                 )
             }
+            Self::MergeStack {
+                method,
+                delete_branch,
+                members,
+                base,
+                ..
+            } => {
+                let sigil = forge.sigil();
+                let list: Vec<String> = members
+                    .iter()
+                    .map(|pin| format!("{sigil}{} at {}", pin.number, pin.head.short()))
+                    .collect();
+                let branches = if *delete_branch {
+                    ", then delete their branches"
+                } else {
+                    ""
+                };
+                format!(
+                    "Merge the stack of {} into {base} from the bottom up ({}) in {}/{} on {}, {}{branches}?",
+                    members.len(),
+                    and_list(&list),
+                    key.repo.owner,
+                    key.repo.name,
+                    key.repo.host,
+                    stack_method_phrase(*method)
+                )
+            }
             Self::Close => format!("Close {target} without merging?"),
             other => format!("{} {target}?", other.label()),
         }
@@ -153,6 +204,35 @@ fn method_phrase(method: MergeMethod) -> &'static str {
         MergeMethod::Merge => "with a merge commit",
         MergeMethod::Squash => "as one squashed commit",
         MergeMethod::Rebase => "by rebasing its commits",
+    }
+}
+
+/// How the merges of a stack land, for a confirmation.
+fn stack_method_phrase(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "each with a merge commit",
+        MergeMethod::Squash => "each as one squashed commit",
+        MergeMethod::Rebase => "each by rebasing its commits",
+    }
+}
+
+/// The stack button's label: GitHub's "Squash and merge stack (3)".
+#[must_use]
+pub fn stack_label(method: MergeMethod, count: usize) -> String {
+    let verb = match method {
+        MergeMethod::Merge => "Merge",
+        MergeMethod::Squash => "Squash and merge",
+        MergeMethod::Rebase => "Rebase and merge",
+    };
+    format!("{verb} stack ({count})")
+}
+
+/// "a", "a and b", "a, b and c".
+pub(crate) fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -194,6 +274,8 @@ pub struct Lifecycle {
     /// Sent, not answered yet.
     pub busy: Option<Action>,
     pub notice: Option<Notice>,
+    /// How the last stack merge went, one line per pull request.
+    pub stack: Option<StackProgress>,
 }
 
 impl Lifecycle {
@@ -278,6 +360,9 @@ fn fixture_mergeability(state: PrState, runs: &[CiRun]) -> Mergeability {
 pub fn supported(caps: &Capabilities, action: &Action) -> bool {
     match action {
         Action::Merge { .. } => caps.merge,
+        Action::MergeStack { native, .. } => {
+            caps.merge && (caps.retarget || (*native && caps.stack_merge))
+        }
         Action::AutoMerge { .. } | Action::CancelAutoMerge => caps.auto_merge,
         Action::Close | Action::Reopen => caps.close_reopen,
         Action::SetDraft(_) => caps.set_draft,
@@ -395,6 +480,10 @@ impl Session {
             cx.notify();
             return;
         }
+        if matches!(action, Action::MergeStack { .. }) {
+            self.run_stack_merge(key, action, services, cx);
+            return;
+        }
         let Some(services) = services else {
             // Fixtures: the forge's answer is invented from the request.
             let mut pr = source;
@@ -403,7 +492,7 @@ impl Session {
                 Action::Close => pr.state = PrState::Closed,
                 Action::Reopen | Action::SetDraft(false) => pr.state = PrState::Open,
                 Action::SetDraft(true) => pr.state = PrState::Draft,
-                Action::AutoMerge { .. } | Action::CancelAutoMerge => {}
+                Action::AutoMerge { .. } | Action::CancelAutoMerge | Action::MergeStack { .. } => {}
             }
             let auto = matches!(action, Action::AutoMerge { .. });
             self.action_done(key, &action, Ok(pr), cx);
@@ -442,6 +531,11 @@ impl Session {
                     forge.set_auto_merge(&repo, number, Some(&options)).await
                 }
                 Action::CancelAutoMerge => forge.set_auto_merge(&repo, number, None).await,
+                // A stack merges in its own steps, never through here.
+                Action::MergeStack { .. } => Err(forge::Error::Unsupported {
+                    kind: forge.kind(),
+                    feature: "merging a stack in one call",
+                }),
                 Action::Close => forge.close(&repo, number).await,
                 Action::Reopen => forge.reopen(&repo, number).await,
                 Action::SetDraft(draft) => forge.set_draft(&repo, number, draft).await,
@@ -593,6 +687,45 @@ mod tests {
             Action::Close.question(&key, ForgeKind::GitLab),
             "Close group/proj!7 on gitlab.com without merging?"
         );
+    }
+
+    #[test]
+    fn a_stack_merge_asks_first_naming_the_stack_bottom_up() {
+        let key = PrKey::new(RepoRef::new("github.com", "acme", "api"), PrNumber(40));
+        let pin = |number: u64, head: &str| StackPin {
+            number: PrNumber(number),
+            head: Sha::new(head),
+            branch: format!("feature-{number}").into(),
+        };
+        let merge = Action::MergeStack {
+            method: MergeMethod::Squash,
+            delete_branch: true,
+            members: vec![
+                pin(38, "1111111aaaa"),
+                pin(39, "2222222bbbb"),
+                pin(40, "abc1234def5678"),
+            ],
+            base: "main".into(),
+            native: false,
+        };
+        assert!(merge.needs_confirm());
+        assert_eq!(merge.head(), Some(&Sha::new("abc1234def5678")));
+        assert_eq!(
+            merge.question(&key, ForgeKind::GitHub),
+            "Merge the stack of 3 into main from the bottom up (#38 at 1111111, #39 at 2222222 and #40 at abc1234) in acme/api on github.com, each as one squashed commit, then delete their branches?"
+        );
+        assert_eq!(
+            stack_label(MergeMethod::Squash, 3),
+            "Squash and merge stack (3)"
+        );
+        assert_eq!(stack_label(MergeMethod::Merge, 2), "Merge stack (2)");
+        let caps = Capabilities::baseline(ForgeKind::Forgejo);
+        assert!(supported(&caps, &merge), "merged one at a time");
+        let no_retarget = Capabilities {
+            retarget: false,
+            ..caps
+        };
+        assert!(!supported(&no_retarget, &merge));
     }
 
     #[test]

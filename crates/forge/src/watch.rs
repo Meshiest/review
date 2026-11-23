@@ -688,6 +688,7 @@ mod tests {
         async fn stack(&self, _: &RepoRef, _: PrNumber) -> Result<Stack> {
             Ok(Stack {
                 source: StackSource::BaseBranch,
+                number: None,
                 links: Vec::new(),
             })
         }

@@ -499,9 +499,13 @@ pub struct StackMember {
     pub author: SharedString,
     pub author_avatar: Option<SharedString>,
     pub ci: CiState,
+    pub state: forge::model::PrState,
     pub head: SharedString,
     /// Its base: the branch of the member below it, or the trunk.
     pub base: SharedString,
+    /// Its head commit, where the stack read gave it; a stack merge lands
+    /// exactly it.
+    pub head_sha: Option<forge::model::Sha>,
 }
 
 /// A stack, bottom (on the trunk) first, and the branch the bottom merges into.
@@ -509,6 +513,19 @@ pub struct StackMember {
 pub struct Stack {
     pub members: Vec<StackMember>,
     pub base: SharedString,
+    /// The forge's own stack, which it merges in one request where it can
+    /// ([`forge::Capabilities::stack_merge`]); else derived from branches.
+    pub native: bool,
+    /// The forge's number for a native stack.
+    pub number: Option<u64>,
+}
+
+impl Stack {
+    /// Where `key` sits, bottom first.
+    #[must_use]
+    pub fn position(&self, key: &PrKey) -> Option<usize> {
+        self.members.iter().position(|member| &member.key == key)
+    }
 }
 
 impl Stack {
@@ -521,12 +538,14 @@ impl Stack {
                 let pr = inbox.get(&key);
                 StackMember {
                     ci: pr.map_or(CiState::None, |pr| pr.ci),
+                    state: link.state,
                     author: pr.map(|pr| pr.author.clone()).unwrap_or_default(),
                     author_avatar: pr.and_then(|pr| pr.author_avatar.clone()),
                     key,
                     title: link.title.clone().into(),
                     head: link.head.clone().into(),
                     base: link.base.clone().into(),
+                    head_sha: link.head_sha.clone(),
                 }
             })
             .collect();
@@ -538,6 +557,8 @@ impl Stack {
         Self {
             members,
             base: base.into(),
+            native: stack.source == forge::model::StackSource::Native,
+            number: stack.number,
         }
     }
 }

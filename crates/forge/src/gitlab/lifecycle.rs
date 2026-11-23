@@ -266,6 +266,22 @@ pub(super) async fn set_state(
     Forge::pull_request(gitlab, repo, number).await
 }
 
+pub(super) async fn set_base(
+    gitlab: &GitLab,
+    repo: &RepoRef,
+    number: PrNumber,
+    base: &str,
+) -> Result<PullRequest> {
+    gitlab
+        .write_empty(
+            Method::Put,
+            &mr_path(repo, number),
+            Some(json!({"target_branch": base})),
+        )
+        .await?;
+    Forge::pull_request(gitlab, repo, number).await
+}
+
 pub(super) async fn set_draft(
     gitlab: &GitLab,
     repo: &RepoRef,

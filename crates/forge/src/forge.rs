@@ -9,7 +9,7 @@ use crate::model::{
     InboxSection, Issue, IssueLink, IssueNumber, IssueSection, ItemKind, JobId, Label, LogChunk,
     MergeOptions, MergeSettings, Mergeability, NewComment, Page, PendingComment, PendingReview,
     PrNumber, PullRequest, PullRequestPulse, RepoQuery, RepoRef, Review, ReviewId, RunId, Sha,
-    Snapshot, Stack, SuggestionId, Thread, ThreadId, User, Verdict, ViewedFile,
+    Snapshot, Stack, StackMerge, SuggestionId, Thread, ThreadId, User, Verdict, ViewedFile,
 };
 #[cfg(doc)]
 use crate::model::{ListState, PendingPlace};
@@ -487,6 +487,41 @@ pub trait Forge: Send + Sync + 'static {
     ) -> Result<PullRequest> {
         let _ = (repo, number, options);
         unsupported(self.kind(), "auto-merge")
+    }
+
+    /// Merges a native stack up to and including `number`: the pull
+    /// requests below it land with it, bottom first, as one operation that
+    /// merges all of them or none. `options.sha` is `number`'s head; the
+    /// ones below merge at their current heads. Returns once the forge has
+    /// merged them or queued them; a refusal is the error, with the
+    /// forge's reason.
+    ///
+    /// GitHub [G9]: `PUT .../pulls/{n}/merge-async` (`merge_method`, `sha`),
+    /// then `GET .../merge-async/{uuid}` until it is no longer `pending`;
+    /// the synchronous `mergePullRequest` cannot merge a stack. Gated by
+    /// [`Capabilities::stack_merge`]; elsewhere the app merges a stack one
+    /// pull request at a time with [`Self::merge`] and [`Self::set_base`].
+    async fn merge_stack(
+        &self,
+        repo: &RepoRef,
+        number: PrNumber,
+        options: &MergeOptions,
+    ) -> Result<StackMerge> {
+        let _ = (repo, number, options);
+        unsupported(self.kind(), "merging a stack")
+    }
+
+    /// Changes the branch the pull request merges into, and returns it as
+    /// it now reads.
+    ///
+    /// - GitHub: `updatePullRequest(baseRefName)`.
+    /// - GitLab: `PUT .../merge_requests/:iid` with `target_branch`.
+    /// - Forgejo: `PATCH .../pulls/{i}` with `base`.
+    ///
+    /// Gated by [`Capabilities::retarget`].
+    async fn set_base(&self, repo: &RepoRef, number: PrNumber, base: &str) -> Result<PullRequest> {
+        let _ = (repo, number, base);
+        unsupported(self.kind(), "changing the base branch")
     }
 
     /// Closes the pull request without merging.

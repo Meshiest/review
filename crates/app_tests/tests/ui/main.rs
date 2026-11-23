@@ -43,6 +43,7 @@ mod settings;
 mod sidebar;
 mod spinners;
 mod stack_clicks;
+mod stacks;
 mod tab_keys;
 mod tabs;
 mod terminals;
