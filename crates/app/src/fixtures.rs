@@ -48,6 +48,13 @@ pub fn repos() -> [RepoRef; 3] {
     [REVIEW, API, WEB].map(|ix| repo_of(ix).1)
 }
 
+/// A fixture repository in a subgroup of the GitLab group `acme`, which
+/// only the Repos view lists: it is in `acme`'s org.
+#[must_use]
+pub fn subgroup_repo() -> RepoRef {
+    RepoRef::new("gitlab.com", "acme/platform", "deploy")
+}
+
 /// A fixture person, with a built-in avatar.
 #[must_use]
 pub fn fixture_user(login: &str) -> User {

@@ -164,6 +164,7 @@ impl Repos {
         };
         if self.fixtures.is_some() {
             crate::fixtures::repos().iter().for_each(&mut add);
+            add(&crate::fixtures::subgroup_repo());
         }
         let mut only_host = None;
         if let Some(session) = Session::try_global(cx) {

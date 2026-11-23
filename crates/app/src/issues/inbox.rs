@@ -27,8 +27,8 @@ use theme::Theme;
 use super::{IssueKey, Issues};
 use crate::inbox::{
     ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, RepoGroup, ToggleFold, by_repo,
-    forge_menu, group_toggle as group_switch, header_row, matches_filter, org_id, org_row,
-    repo_group_row,
+    forge_menu, group_toggle as group_switch, header_row, matches_filter, org_id, org_name,
+    org_row, repo_group_row,
 };
 use crate::session::OpenMode;
 use crate::side_column::item_style;
@@ -440,7 +440,7 @@ fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
         }
         for (_, list) in orgs {
             let repo = &list[0].repo;
-            let (host, owner) = (repo.host.clone(), repo.owner.clone());
+            let (host, owner) = (repo.host.clone(), org_name(&repo.owner).to_owned());
             let folded = this.is_org_folded(&host, &owner);
             let toggle = {
                 let (issues, host, owner) = (issues.clone(), host.clone(), owner.clone());

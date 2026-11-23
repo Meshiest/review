@@ -88,6 +88,7 @@ fn the_repos_icon_lists_every_repository_by_host(cx: &mut TestAppContext) {
         [
             "forgejo.example.com/cora/review",
             "github.com/acme/api",
+            "gitlab.com/acme/platform/deploy",
             "gitlab.com/acme/web",
         ],
         "each once, by host"
@@ -141,6 +142,22 @@ fn grouped_by_org_each_host_lists_its_owners_which_fold(cx: &mut TestAppContext)
         "an owner on each host apart"
     );
     assert!(shell.drawn("repos-org-forgejo.example.com/cora"));
+    // A GitLab subgroup is its group's org, its row named below the org.
+    assert!(!shell.drawn("repos-org-gitlab.com/acme/platform"));
+    let (gitlab_acme, deploy) = (
+        shell.bounds_of("repos-org-gitlab.com/acme"),
+        shell.bounds_of("repos-row-gitlab.com/acme/platform/deploy"),
+    );
+    assert!(deploy.top() >= gitlab_acme.bottom(), "under acme");
+    let in_acme = shell.update(|_, cx| {
+        let repos = Repos::try_global(cx).expect("the repositories are installed");
+        let listed = repos.read(cx).listed(cx);
+        listed
+            .iter()
+            .filter(|repo| app::inbox::org_id(&repo.host, &repo.owner) == "gitlab.com/acme")
+            .count()
+    });
+    assert_eq!(in_acme, 2, "web and platform/deploy in one org");
     let (org, row) = (shell.bounds_of(acme), shell.bounds_of(api_row));
     assert!(row.top() >= org.bottom(), "the repository under its owner");
     assert!(row.left() == org.left(), "rows span the section");

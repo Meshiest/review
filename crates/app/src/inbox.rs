@@ -2273,10 +2273,18 @@ pub(crate) struct RepoGroup<'a> {
     pub folded: bool,
 }
 
-/// An owner's key in a tree's folds: `host/owner`, lowercased.
+/// The org a repository's `owner` is in: its first segment, so a GitLab
+/// group's subgroups (`rackn/content`) are the group's org (`rackn`).
 #[must_use]
-pub(crate) fn org_id(host: &str, owner: &str) -> String {
-    format!("{host}/{owner}").to_lowercase()
+pub fn org_name(owner: &str) -> &str {
+    owner.split('/').next().unwrap_or(owner)
+}
+
+/// An org's key in a tree's folds: `host/org`, the org as [`org_name`]
+/// takes it from `owner`, lowercased.
+#[must_use]
+pub fn org_id(host: &str, owner: &str) -> String {
+    format!("{host}/{}", org_name(owner)).to_lowercase()
 }
 
 /// An owner's header in a tree, `indent` in: fold chevron, the owner, its

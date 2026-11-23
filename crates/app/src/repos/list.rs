@@ -22,7 +22,7 @@ use theme::Theme;
 use super::Repos;
 use crate::inbox::{
     ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, ToggleFold, forge_menu,
-    group_toggle as group_switch, header_row, matches_filter, org_id, org_row, repo_id,
+    group_toggle as group_switch, header_row, matches_filter, org_id, org_name, org_row, repo_id,
 };
 use crate::issues::Issues;
 use crate::model::SectionState;
@@ -284,12 +284,13 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         }
         let mut orgs: Vec<(&str, Vec<&RepoRef>)> = Vec::new();
         for repo in members {
+            let org = org_name(&repo.owner);
             match orgs
                 .iter_mut()
-                .find(|(owner, _)| owner.eq_ignore_ascii_case(&repo.owner))
+                .find(|(owner, _)| owner.eq_ignore_ascii_case(org))
             {
                 Some((_, list)) => list.push(repo),
-                None => orgs.push((&repo.owner, vec![repo])),
+                None => orgs.push((org, vec![repo])),
             }
         }
         orgs.sort_by_key(|(owner, _)| owner.to_lowercase());
@@ -328,9 +329,17 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+/// `repo`'s path below its org: its subgroups and name.
+fn below_org(repo: &RepoRef) -> String {
+    match repo.owner.split_once('/') {
+        Some((_, subgroups)) => format!("{subgroups}/{}", repo.name),
+        None => repo.name.clone(),
+    }
+}
+
 /// One repository's row, `on` while its tab was the last brought forward,
-/// `depth` levels in: under its host, or its owner too, where it shows its
-/// name alone.
+/// `depth` levels in: under its host, or its org too, where it shows its
+/// path below the org (`content/name` for `rackn/content/name`).
 fn row(repo: &RepoRef, on: bool, depth: u8, repos: &Entity<Repos>, t: &Theme) -> AnyElement {
     let c = &t.colors;
     let hover = c.hover;
@@ -365,10 +374,25 @@ fn row(repo: &RepoRef, on: bool, depth: u8, repos: &Entity<Repos>, t: &Theme) ->
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(c.text)
                 .child(if depth > 1 {
-                    repo.name.clone()
+                    below_org(repo)
                 } else {
                     repo.path()
                 }),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_under_its_org_shows_its_path_below_it() {
+        let nested = RepoRef::new("gitlab.com", "rackn/content", "name");
+        assert_eq!(below_org(&nested), "content/name");
+        assert_eq!(org_id(&nested.host, &nested.owner), "gitlab.com/rackn");
+        let top = RepoRef::new("gitlab.com", "rackn", "name");
+        assert_eq!(below_org(&top), "name");
+        assert_eq!(org_name("Rackn/content"), "Rackn");
+    }
 }
