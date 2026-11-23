@@ -192,9 +192,17 @@ fn live_stack_with(
 
 /// Clicks the stack's merge and confirms it, then waits for it to end.
 fn merge_stack(shell: &mut ShellWindow, key: &PrKey) {
+    merge_stack_after(shell, key, || {});
+}
+
+/// [`merge_stack`] with `change` made on the forge while the confirmation
+/// is up: after the stack and its heads are fixed, so no refresh of the
+/// stack can take it back before the merge reads it.
+fn merge_stack_after(shell: &mut ShellWindow, key: &PrKey, change: impl FnOnce()) {
     reveal(shell, "merge-box-stack");
     shell.click_element(SharedString::from("merge-box-merge-stack"));
     assert!(shell.drawn("merge-box-confirm-card"), "it asks first");
+    change();
     shell.click_element(SharedString::from("merge-box-confirm"));
     let session = shell.session();
     let key = key.clone();
@@ -455,8 +463,9 @@ fn a_draft_in_the_stack_stops_it(cx: &mut TestAppContext) {
 fn a_bottom_on_another_base_stops_the_stack_before_anything_merges(cx: &mut TestAppContext) {
     let scratch = Scratch::new("stack-bottom-base");
     let (mut shell, fake, key) = live_stack(cx, &scratch, false);
-    fake.edit_pull_request(38, |pr| "release".clone_into(&mut pr.base.name));
-    merge_stack(&mut shell, &key);
+    merge_stack_after(&mut shell, &key, || {
+        fake.edit_pull_request(38, |pr| "release".clone_into(&mut pr.base.name));
+    });
     assert_stopped(
         &mut shell,
         &fake,
@@ -492,8 +501,9 @@ fn a_pull_request_pointed_elsewhere_stops_the_stack(cx: &mut TestAppContext) {
 fn a_native_stack_that_changed_since_the_confirmation_is_not_sent(cx: &mut TestAppContext) {
     let scratch = Scratch::new("stack-native-changed");
     let (mut shell, fake, key) = live_stack(cx, &scratch, true);
-    fake.edit_pull_request(39, |pr| pr.head.sha = pushed());
-    merge_stack(&mut shell, &key);
+    merge_stack_after(&mut shell, &key, || {
+        fake.edit_pull_request(39, |pr| pr.head.sha = pushed());
+    });
 
     assert!(fake.retries().is_empty(), "{:?}", fake.retries());
     let why = "the head of #39 moved to f00dfee since you confirmed";
