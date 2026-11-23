@@ -269,7 +269,9 @@ impl Footer<'_> {
                         .ok();
                 })
         };
-        let choose = (facts.allowed.len() > 1).then(|| {
+        // The stack's merges are in the list too, so it opens with one method.
+        let listed = facts.allowed.len() > 1 || !facts.stack_merges().is_empty();
+        let choose = listed.then(|| {
             let panel = self.panel.clone();
             ui::icon_button(
                 cx,
@@ -281,8 +283,8 @@ impl Footer<'_> {
             )
             .debug_selector(|| "merge-box-method".into())
         });
-        let methods = (self.state.methods_open && facts.allowed.len() > 1)
-            .then(|| self.methods(facts, Methods::Merge, t));
+        let methods =
+            (self.state.methods_open && listed).then(|| self.methods(facts, Methods::Merge, t, cx));
         let why = disabled
             .filter(|_| facts.busy.is_none())
             .map(|why| div().text_color(c.text_muted).child(why));
@@ -360,7 +362,7 @@ impl Footer<'_> {
             .debug_selector(|| "merge-box-stack-method".into())
         });
         let methods = (self.state.stack_methods_open && facts.allowed.len() > 1)
-            .then(|| self.methods(facts, Methods::Stack, t));
+            .then(|| self.methods(facts, Methods::Stack, t, cx));
         let below = stack.below();
         let note = if below == 1 {
             "Merging this pull request will also merge the pull request below it".to_owned()
@@ -484,7 +486,9 @@ impl Footer<'_> {
         )
     }
 
-    fn methods(&self, facts: &Facts, which: Methods, t: &Theme) -> AnyElement {
+    /// The methods to choose from; under Merge, then the stack's merges by
+    /// each, asked for as the stack button asks.
+    fn methods(&self, facts: &Facts, which: Methods, t: &Theme, cx: &App) -> AnyElement {
         let c = &t.colors;
         let hover = c.hover;
         let prefix = which.prefix();
@@ -523,6 +527,10 @@ impl Footer<'_> {
                 )
                 .child(div().text_color(c.text).child(method_label(method)))
         });
+        let stack = match which {
+            Methods::Merge => self.stack_merges(facts, t, cx),
+            Methods::Stack => None,
+        };
         v_flex()
             .debug_selector(move || format!("{prefix}-methods"))
             .w(px(260.0))
@@ -532,7 +540,70 @@ impl Footer<'_> {
             .border_color(c.border_strong)
             .bg(c.surface_menu)
             .children(rows)
+            .children(stack)
             .into_any_element()
+    }
+
+    /// The stack's merge by each method, under a rule: each asks for its
+    /// confirmation, or all are dimmed with the stack button's reason.
+    fn stack_merges(&self, facts: &Facts, t: &Theme, cx: &App) -> Option<AnyElement> {
+        let merges = facts.stack_merges();
+        if merges.is_empty() {
+            return None;
+        }
+        let c = &t.colors;
+        let hover = c.hover;
+        let count = facts.stack.as_ref().map_or(0, |stack| stack.lines.len());
+        let blocked = facts.stack_merge_disabled();
+        let disabled = blocked.is_some();
+        let rows = merges.into_iter().map(|(method, action)| {
+            let id = format!("merge-box-stack-merge-{}", method_id(method));
+            let selector = id.clone();
+            let (panel, key) = (self.panel.clone(), facts.key.clone());
+            h_flex()
+                .id(SharedString::from(id))
+                .debug_selector(move || selector)
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .items_center()
+                .rounded(t.radius.sm)
+                .when_some(action.filter(|_| !disabled), |el, action| {
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(move |_, _, cx| {
+                            panel
+                                .update(cx, |panel, cx| panel.ask(&key, action.clone(), cx))
+                                .ok();
+                        })
+                })
+                .child(
+                    Icon::new(IconName::Layers)
+                        .size(px(12.0))
+                        .text_color(if disabled { c.text_faint } else { c.text_muted }),
+                )
+                .child(
+                    div()
+                        .text_color(if disabled { c.text_faint } else { c.text })
+                        .child(stack_label(method, count)),
+                )
+        });
+        let why = blocked.map(|why| {
+            div()
+                .debug_selector(|| "merge-box-stack-merge-why".into())
+                .px(px(8.0))
+                .py(px(2.0))
+                .text_color(c.text_muted)
+                .child(why)
+        });
+        Some(
+            v_flex()
+                .pt(px(4.0))
+                .child(div().pb(px(4.0)).child(ui::divider(cx)))
+                .children(rows)
+                .children(why)
+                .into_any_element(),
+        )
     }
 
     /// The confirmation of what the footer asked: the question naming the

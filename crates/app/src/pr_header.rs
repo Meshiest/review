@@ -23,7 +23,9 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use theme::Theme;
 
-use crate::lifecycle::{Action, Load, StackPin, blocker_label, method_label, supported};
+use crate::lifecycle::{
+    Action, Load, StackPin, blocker_label, method_label, stack_label, supported,
+};
 use crate::model::{PrKey, PrNumber};
 use crate::palette::Item;
 use crate::panels::PanelKind;
@@ -750,15 +752,45 @@ impl Facts {
     /// native stack in one request deletes branches by its own setting, so
     /// none is asked for then. `None` while a head is unknown.
     pub(crate) fn stack_merge_action(&self) -> Option<Action> {
+        self.stack_merge_by(self.method?)
+    }
+
+    /// [`Self::stack_merge_action`] by `method`, as a merge menu offers it.
+    pub(crate) fn stack_merge_by(&self, method: MergeMethod) -> Option<Action> {
         let stack = self.stack.as_ref()?;
         let one_request = stack.native && self.caps.stack_merge;
         Some(Action::MergeStack {
-            method: self.method?,
+            method,
             delete_branch: self.delete_branch && self.head_in_base && !one_request,
             members: stack.pins()?,
             base: stack.base.clone(),
             native: stack.native,
         })
+    }
+
+    /// The stack merges a merge menu lists, one per allowed method, while
+    /// the pull request is open with others below it and the forge can
+    /// merge them from here; empty otherwise. Each is `None` while a head is
+    /// unknown, and [`Self::stack_merge_disabled`] says so.
+    pub(crate) fn stack_merges(&self) -> Vec<(MergeMethod, Option<Action>)> {
+        let Some(stack) = &self.stack else {
+            return Vec::new();
+        };
+        // Whether the forge can is the same for every method and head.
+        let probe = Action::MergeStack {
+            method: MergeMethod::Merge,
+            delete_branch: false,
+            members: Vec::new(),
+            base: stack.base.clone(),
+            native: stack.native,
+        };
+        if !self.state.is_open() || !supported(&self.caps, &probe) {
+            return Vec::new();
+        }
+        self.allowed
+            .iter()
+            .map(|&method| (method, self.stack_merge_by(method)))
+            .collect()
     }
 
     /// Why the stack button cannot be pressed now; `None` when it can.
@@ -1194,6 +1226,33 @@ impl PrActions {
                 )
             })
             .collect();
+        let count = facts.stack.as_ref().map_or(0, |stack| stack.lines.len());
+        let blocked = facts.stack_merge_disabled();
+        let stack: Vec<AnyElement> = facts
+            .stack_merges()
+            .into_iter()
+            .map(|(method, action)| {
+                self.choice(
+                    format!("merge-stack-method-{}", method_id(method)),
+                    stack_label(method, count),
+                    false,
+                    blocked.clone(),
+                    move |this, cx| {
+                        if let Some(action) = action.clone() {
+                            this.request(action, cx);
+                        }
+                    },
+                    cx,
+                )
+            })
+            .collect();
+        let stack = (!stack.is_empty()).then(|| {
+            v_flex()
+                .gap(px(4.0))
+                .pt(px(4.0))
+                .child(ui::divider(cx))
+                .children(stack)
+        });
         let delete = facts.delete_branch;
         let delete_box = facts.head_in_base.then(|| {
             ui::checkbox("delete-branch")
@@ -1230,6 +1289,7 @@ impl PrActions {
             .w(px(260.0))
             .gap(px(4.0))
             .children(methods)
+            .children(stack)
             .children(delete_box)
             .children(auto.map(|auto| v_flex().pt(px(4.0)).child(ui::divider(cx)).child(auto)))
             .small(&t)

@@ -1,11 +1,13 @@
 //! A stacked pull request's Conversation: the stack chip in the header and
 //! the stack it opens, and merging the stack from the merge box, on
 //! fixtures and on a fake forge (bottom up with retargets, a refusal
-//! midway, a native stack in one request, each pull request held to the
-//! head, state and base it was confirmed at, a conflict below the open one
-//! holding the stack back, and the forge's reason for a refusal).
+//! midway, a native stack in one request with each line merged as the
+//! forge lands it, each pull request held to the head, state and base it
+//! was confirmed at, a conflict below the open one holding the stack back,
+//! and the forge's reason for a refusal), also from the merge menus.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use app::fixtures::Fixtures;
 use app::lifecycle::Load;
@@ -391,6 +393,179 @@ fn a_native_stack_merges_in_one_request(cx: &mut TestAppContext) {
     assert_eq!(title, Some(774), "the popover names the forge's stack");
 }
 
+/// The inbox row's state of each of [`STACK`].
+fn rows(shell: &mut ShellWindow) -> [Option<PrState>; 4] {
+    let session = shell.session();
+    shell.update(move |_, cx| {
+        let inbox = session.read(cx).inbox.clone();
+        STACK.map(|n| {
+            inbox
+                .prs
+                .iter()
+                .find(|pr| pr.key.number == PrNumber(n))
+                .map(|pr| pr.state)
+        })
+    })
+}
+
+#[gpui::test]
+fn a_native_stack_shows_each_pull_request_merged_as_it_lands(cx: &mut TestAppContext) {
+    use StepState::{Merged, Merging};
+    let scratch = Scratch::new("stack-native-landing");
+    let (mut shell, fake, key) =
+        live_stack_with(cx, &scratch, true, |fake| fake.hold_stack_merges());
+    reveal(&mut shell, "merge-box-stack");
+    shell.click_element(SharedString::from("merge-box-merge-stack"));
+    shell.click_element(SharedString::from("merge-box-confirm"));
+    let held = fake.clone();
+    shell.settle_until("the stack merge to be sent", |_| held.stack_merge_held());
+    assert_eq!(
+        steps(&mut shell, &key),
+        [(38, Merging), (39, Merging), (40, Merging)]
+    );
+
+    // The forge lands them bottom up while its one request runs; the app
+    // looks every two seconds, as the forge looks at the merge.
+    let poll = Duration::from_secs(2);
+    assert_eq!(fake.land_next(), 38);
+    shell.advance(poll);
+    let session = shell.session();
+    let watched = key.clone();
+    let landed = |at: usize| {
+        let (session, key) = (session.clone(), watched.clone());
+        move |cx: &mut gpui::App| {
+            session.read(cx).pr(&key).is_some_and(|open| {
+                open.lifecycle
+                    .stack
+                    .as_ref()
+                    .is_some_and(|progress| progress.steps[at].state == Merged)
+            })
+        }
+    };
+    shell.settle_until("#38 to show merged", landed(0));
+    assert_eq!(
+        steps(&mut shell, &key),
+        [(38, Merged), (39, Merging), (40, Merging)],
+        "the bottom one merged while the others still merge"
+    );
+    assert_eq!(
+        rows(&mut shell),
+        [
+            Some(PrState::Merged),
+            Some(PrState::Open),
+            Some(PrState::Open),
+            Some(PrState::Open),
+        ],
+        "its inbox row too"
+    );
+
+    assert_eq!(fake.land_next(), 39);
+    shell.advance(poll);
+    shell.settle_until("#39 to show merged", landed(1));
+    assert_eq!(
+        steps(&mut shell, &key),
+        [(38, Merged), (39, Merged), (40, Merging)]
+    );
+
+    assert_eq!(fake.land_next(), 40, "the last one answers the merge");
+    let ended = key.clone();
+    shell.settle_until("the stack merge to end", |cx| {
+        session.read(cx).pr(&ended).is_some_and(|open| {
+            open.lifecycle.busy.is_none()
+                && open
+                    .lifecycle
+                    .stack
+                    .as_ref()
+                    .is_some_and(|progress| !progress.running())
+        })
+    });
+    assert_eq!(
+        steps(&mut shell, &key),
+        [(38, Merged), (39, Merged), (40, Merged)]
+    );
+    assert_eq!(notice(&mut shell, &key), "Merged the stack of 3 into main");
+    assert_eq!(state(&mut shell, &key), PrState::Merged);
+    let sent = fake.retries();
+    assert_eq!(sent.len(), 1, "still one request: {sent:?}");
+}
+
+#[gpui::test]
+fn the_merge_menus_list_the_stack_merges(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-menus");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    shell.click("merge-split-menu");
+    assert!(shell.drawn("merge-method-squash"));
+    assert!(
+        shell.drawn("merge-stack-method-squash"),
+        "below the methods"
+    );
+    assert!(shell.drawn("merge-stack-method-merge"));
+    shell.click("merge-stack-method-merge");
+    assert!(
+        shell.drawn("action-confirm-card"),
+        "it asks as the stack button does"
+    );
+    shell.click_element(SharedString::from("action-cancel"));
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+
+    reveal(&mut shell, "merge-box-method");
+    shell.click("merge-box-method");
+    assert!(shell.drawn("merge-box-methods"));
+    assert!(shell.drawn("merge-box-stack-merge-squash"));
+    assert!(
+        !shell.drawn("merge-box-stack-merge-why"),
+        "nothing holds it back"
+    );
+    shell.click("merge-box-stack-merge-merge");
+    assert!(shell.drawn("merge-box-confirm-card"), "it asks first");
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+    shell.click_element(SharedString::from("merge-box-confirm"));
+    let session = shell.session();
+    let ended = key.clone();
+    shell.settle_until("the stack merge to end", |cx| {
+        session.read(cx).pr(&ended).is_some_and(|open| {
+            open.lifecycle.busy.is_none()
+                && open
+                    .lifecycle
+                    .stack
+                    .as_ref()
+                    .is_some_and(|progress| !progress.running())
+        })
+    });
+    let sent = fake.retries();
+    assert_eq!(sent.len(), 5, "{sent:?}");
+    assert!(
+        sent[0].starts_with("merge 38 Merge "),
+        "the method picked, not the one chosen: {sent:?}"
+    );
+    assert_eq!(notice(&mut shell, &key), "Merged the stack of 3 into main");
+}
+
+#[gpui::test]
+fn a_pull_request_with_none_below_it_lists_no_stack_merges(cx: &mut TestAppContext) {
+    let mut shell = open_shell(
+        cx,
+        Options {
+            theme: flat(),
+            ..Options::default()
+        },
+    );
+    // #42 is in no stack; #38 is the bottom of one.
+    for number in [42, 38] {
+        shell.show(number, PanelKind::Conversation, OpenMode::Permanent);
+        shell.click("merge-split-menu");
+        assert!(shell.drawn("merge-method-squash"), "#{number}");
+        assert!(!shell.drawn("merge-stack-method-squash"), "#{number}");
+        shell.click("merge-split-menu");
+    }
+    shell.show(40, PanelKind::Conversation, OpenMode::Permanent);
+    shell.click("merge-split-menu");
+    assert!(
+        shell.drawn("merge-stack-method-squash"),
+        "#40 has two below"
+    );
+}
+
 /// A head none of the fixtures has, as after a push.
 fn pushed() -> Sha {
     Sha::new("f00dfee0".repeat(5))
@@ -537,6 +712,13 @@ fn a_stack_with_a_head_not_known_cannot_merge(cx: &mut TestAppContext) {
         !shell.drawn("merge-box-confirm-card"),
         "it does not ask to merge without the heads"
     );
+    shell.click("merge-split-menu");
+    assert!(
+        shell.drawn("merge-stack-method-squash"),
+        "the menu lists it, held back"
+    );
+    shell.click("merge-stack-method-squash");
+    assert!(!shell.drawn("action-confirm-card"));
     assert!(fake.retries().is_empty(), "{:?}", fake.retries());
 }
 
@@ -581,6 +763,20 @@ fn a_conflict_at_the_bottom_holds_the_stack_back(cx: &mut TestAppContext, native
         !shell.drawn("merge-box-confirm-card"),
         "it does not ask to merge a stack that conflicts"
     );
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+
+    reveal(&mut shell, "merge-box-method");
+    shell.click("merge-box-method");
+    assert!(
+        shell.drawn("merge-box-stack-merge-why"),
+        "the list's stack merges say why too"
+    );
+    shell.click("merge-box-stack-merge-squash");
+    assert!(!shell.drawn("merge-box-confirm-card"));
+    shell.click("merge-split-menu");
+    shell.click("merge-stack-method-squash");
+    assert!(!shell.drawn("action-confirm-card"));
+    shell.click("merge-split-menu");
     assert!(fake.retries().is_empty(), "{:?}", fake.retries());
 
     shell.click("stack-chip");

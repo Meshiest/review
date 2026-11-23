@@ -902,6 +902,18 @@ pub struct FakeForge {
     stack_heads_hidden: AtomicBool,
     /// Why a stack merge in one request is refused, whatever the stack.
     stack_refusal: Mutex<Option<String>>,
+    /// A stack merge in one request stays pending, landing its pull
+    /// requests one per [`FakeForge::land_next`].
+    hold_stack_merges: AtomicBool,
+    /// The held stack merge: what it has left to land, and its answer.
+    landing: Mutex<Option<Landing>>,
+}
+
+/// A stack merge in one request that has not answered yet.
+struct Landing {
+    /// Bottom first.
+    left: std::collections::VecDeque<forge::model::PrNumber>,
+    done: futures::channel::oneshot::Sender<()>,
 }
 
 type AfterMerge = (
@@ -963,6 +975,8 @@ impl FakeForge {
             after_merges: Mutex::default(),
             stack_heads_hidden: AtomicBool::new(false),
             stack_refusal: Mutex::default(),
+            hold_stack_merges: AtomicBool::new(false),
+            landing: Mutex::default(),
         })
     }
 
@@ -980,6 +994,42 @@ impl FakeForge {
             .stack_refusal
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(reason.to_owned());
+    }
+
+    /// From now on a stack merge in one request stays pending, as GitHub's
+    /// asynchronous merge does, until [`Self::land_next`] has landed each of
+    /// its pull requests.
+    pub fn hold_stack_merges(&self) {
+        self.hold_stack_merges.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a held stack merge was sent and has not answered yet.
+    #[must_use]
+    pub fn stack_merge_held(&self) -> bool {
+        self.landing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Merges the bottom pull request a held stack merge has left; the last
+    /// one answers the merge. Returns the number merged.
+    ///
+    /// # Panics
+    /// If no stack merge is held.
+    pub fn land_next(&self) -> u64 {
+        let mut landing = self.landing.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = landing.as_mut().expect("a held stack merge");
+        let number = held.left.pop_front().expect("a pull request left to land");
+        let done = held.left.is_empty();
+        let held = if done { landing.take() } else { None };
+        drop(landing);
+        self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)
+            .expect("a pull request the fake holds");
+        if let Some(held) = held {
+            held.done.send(()).ok();
+        }
+        number.0
     }
 
     /// From now on stack reads do not say any pull request's head commit.
@@ -1584,13 +1634,20 @@ impl forge::Forge for FakeForge {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        for link in &stack.links[..=upto] {
-            if refusals.contains_key(&link.number.0) {
-                continue;
-            }
-            self.edit_number(link.number, |pr| {
-                pr.state = forge::model::PrState::Merged;
-            })?;
+        let land: std::collections::VecDeque<forge::model::PrNumber> = stack.links[..=upto]
+            .iter()
+            .map(|link| link.number)
+            .filter(|number| !refusals.contains_key(&number.0))
+            .collect();
+        if self.hold_stack_merges.load(Ordering::SeqCst) && !land.is_empty() {
+            let (done, landed) = futures::channel::oneshot::channel();
+            *self.landing.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Landing { left: land, done });
+            landed.await.ok();
+            return Ok(forge::model::StackMerge::Merged);
+        }
+        for number in land {
+            self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)?;
         }
         Ok(forge::model::StackMerge::Merged)
     }

@@ -3,7 +3,8 @@
 //! Every pull request merges at the head it was confirmed at, or not at
 //! all. A native stack on a forge that merges one in a request (GitHub's
 //! asynchronous merge) goes in that one request, all or nothing, once the
-//! forge's stack read again is still the one confirmed. Every other stack
+//! forge's stack read again is still the one confirmed, its pull requests
+//! read while it runs so each shows merged as it lands. Every other stack
 //! is merged here, one pull request at a time from the bottom: each is
 //! read again and must still be open, at its confirmed head and on the
 //! branch below (or already the trunk); it is retargeted onto the trunk
@@ -12,11 +13,15 @@
 //! with the chosen method. The first refusal stops it, naming the pull
 //! request and the reason; the ones merged before it stay merged.
 
+use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use forge::model::{ForgeKind, MergeMethod, MergeOptions, PrState, Stack, StackMerge, StackSource};
+use futures::future::{self, Either};
 use gpui::{AsyncApp, Context, SharedString, WeakEntity};
 
+use crate::ci;
 use crate::lifecycle::{Action, Notice, StackPin, and_list};
 use crate::model::{PrKey, PrNumber, PullRequest};
 use crate::services::Services;
@@ -306,10 +311,15 @@ impl Session {
     }
 }
 
-/// A native stack in the forge's one request: every line merging, then
-/// all merged, all queued, or the reason none merged. The forge's stack is
-/// read again first and must still be the one confirmed; afterwards each
-/// pull request is read and shows merged only if the forge says so.
+/// Between reads of the pull requests of a stack merging in one request:
+/// as often as the forge looks at the merge itself.
+const LANDING_POLL: Duration = Duration::from_secs(2);
+
+/// A native stack in the forge's one request: every line merging, each
+/// turning merged as the forge lands it, then the rest merged, queued, or
+/// the reason they did not merge. The forge's stack is read again first and
+/// must still be the one confirmed; afterwards each pull request not seen
+/// merged yet is read and shows merged only if the forge says so.
 async fn merge_in_one_request(
     this: &WeakEntity<Session>,
     services: &Services,
@@ -317,19 +327,19 @@ async fn merge_in_one_request(
     cx: &mut AsyncApp,
 ) {
     let count = plan.members.len();
-    let update = |state: StepState, cx: &mut AsyncApp| {
+    // The lines the forge was seen to merge while the request ran.
+    let mut landed = vec![false; count];
+    let update = |state: StepState, landed: &[bool], cx: &mut AsyncApp| {
         this.update(cx, |session, cx| {
-            for at in 0..count {
+            for at in (0..count).filter(|&at| !landed[at]) {
                 session.stack_progress(&plan.key, at, state.clone(), cx);
             }
         })
         .ok();
     };
-    let refuse = |why: String, cx: &mut AsyncApp| {
+    let refuse = |why: String, landed: &[bool], cx: &mut AsyncApp| {
+        update(StepState::NotMerged, landed, cx);
         this.update(cx, |session, cx| {
-            for at in 0..count {
-                session.stack_progress(&plan.key, at, StepState::NotMerged, cx);
-            }
             session.stack_progress(
                 &plan.key,
                 count - 1,
@@ -340,7 +350,7 @@ async fn merge_in_one_request(
         })
         .ok();
     };
-    update(StepState::Merging, cx);
+    update(StepState::Merging, &landed, cx);
     let (repo, number) = (plan.key.repo.clone(), plan.key.number);
     let stack = services
         .forge(&plan.key.repo.host, move |forge| async move {
@@ -352,26 +362,23 @@ async fn merge_in_one_request(
         Err(error) => Some(format!("its stack was not read again: {}", error.reason())),
     };
     if let Some(why) = changed {
-        refuse(why, cx);
+        refuse(why, &landed, cx);
         return;
     }
     let (repo, head) = (plan.key.repo.clone(), plan.members[count - 1].head.clone());
     let options = MergeOptions::new(plan.method, head);
-    let merged = services
-        .forge(&plan.key.repo.host, move |forge| async move {
-            forge.merge_stack(&repo, number, &options).await
-        })
-        .await;
+    let merged = services.forge(&plan.key.repo.host, move |forge| async move {
+        forge.merge_stack(&repo, number, &options).await
+    });
+    let merged = while_landing(this, services, plan, merged, &mut landed, cx).await;
     match merged {
         Ok(StackMerge::Merged) => {
             let mut failed = None;
             for (at, number) in plan.numbers().into_iter().enumerate() {
-                let repo = plan.key.repo.clone();
-                let read = services
-                    .forge(&plan.key.repo.host, move |forge| async move {
-                        forge.pull_request(&repo, number).await
-                    })
-                    .await;
+                if landed[at] {
+                    continue;
+                }
+                let read = read_member(services, plan, number).await;
                 let read = match read {
                     Ok(pr) if pr.state == PrState::Merged => Ok(pr),
                     Ok(_) => Err("the forge has not merged it".to_owned()),
@@ -399,12 +406,79 @@ async fn merge_in_one_request(
                 .ok();
         }
         Ok(StackMerge::Queued) => {
-            update(StepState::Queued, cx);
+            update(StepState::Queued, &landed, cx);
             this.update(cx, |session, cx| session.stack_merge_done(plan, None, cx))
                 .ok();
         }
-        Err(error) => refuse(error.reason(), cx),
+        Err(error) => refuse(error.reason(), &landed, cx),
     }
+}
+
+/// Waits for the one `request`, meanwhile reading each pull request not
+/// seen merged yet every [`LANDING_POLL`], so its line turns merged (and
+/// its row and record with it) as soon as the forge lands it. After a
+/// failed read the next waits longer, doubling up to [`ci::RETRY_MAX`].
+async fn while_landing<T>(
+    this: &WeakEntity<Session>,
+    services: &Services,
+    plan: &Plan,
+    request: impl Future<Output = T>,
+    landed: &mut [bool],
+    cx: &mut AsyncApp,
+) -> T {
+    let mut request = pin!(request);
+    let mut retry = ci::RETRY_MIN;
+    let mut tick = cx.background_executor().timer(LANDING_POLL);
+    loop {
+        tick = match future::select(request.as_mut(), tick).await {
+            Either::Left((answer, _)) => return answer,
+            // Timed from this look, not from when its reads end.
+            Either::Right(((), _)) => cx.background_executor().timer(LANDING_POLL),
+        };
+        let mut read_all = true;
+        for (at, number) in plan.numbers().into_iter().enumerate() {
+            if landed[at] {
+                continue;
+            }
+            let pr = match read_member(services, plan, number).await {
+                Ok(pr) if pr.state == PrState::Merged => pr,
+                Ok(_) => continue,
+                Err(_) => {
+                    read_all = false;
+                    continue;
+                }
+            };
+            landed[at] = true;
+            let shown = this.update(cx, |session, cx| {
+                session.stack_progress(&plan.key, at, StepState::Merged, cx);
+                session.stack_member_merged(plan, number, Some(pr), cx);
+            });
+            if shown.is_err() {
+                // The session is gone: nothing is left to show it on.
+                return request.await;
+            }
+        }
+        if read_all {
+            retry = ci::RETRY_MIN;
+        } else {
+            tick = cx.background_executor().timer(retry);
+            retry = (retry * 2).min(ci::RETRY_MAX);
+        }
+    }
+}
+
+/// The forge's read of pull request `number` of the stack.
+async fn read_member(
+    services: &Services,
+    plan: &Plan,
+    number: PrNumber,
+) -> forge::Result<forge::model::PullRequest> {
+    let repo = plan.key.repo.clone();
+    services
+        .forge(&plan.key.repo.host, move |forge| async move {
+            forge.pull_request(&repo, number).await
+        })
+        .await
 }
 
 /// Why the forge's `stack` is no longer the one `plan` confirmed: its own
