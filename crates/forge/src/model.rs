@@ -1276,6 +1276,54 @@ pub struct Issue {
     pub web_url: String,
 }
 
+/// Which of a repository's pull requests or issues a listing shows, as the
+/// forge's web pages filter them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListState {
+    #[default]
+    Open,
+    /// Closed issues; closed pull requests without the merged ones where
+    /// the forge tells them apart ([`crate::Capabilities::merged_filter`]),
+    /// every closed one otherwise.
+    Closed,
+    /// Merged pull requests, where [`crate::Capabilities::merged_filter`].
+    Merged,
+}
+
+/// One page of a repository's pull requests or issues.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RepoQuery {
+    pub repo: RepoRef,
+    pub state: ListState,
+    /// Words the title or description contains; empty lists every one. For
+    /// pull requests only where [`crate::Capabilities::pull_search`].
+    pub search: String,
+    /// Where the page starts: `None` for the first, else the
+    /// [`Page::next`] of the page before.
+    pub after: Option<String>,
+}
+
+impl RepoQuery {
+    /// The first page of `repo`'s items in `state`.
+    #[must_use]
+    pub fn first(repo: RepoRef, state: ListState, search: &str) -> Self {
+        Self {
+            repo,
+            state,
+            search: search.trim().to_owned(),
+            after: None,
+        }
+    }
+}
+
+/// One page of a list, and where the next one starts (`None` at the end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+
 /// Which issues an issue inbox section lists.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

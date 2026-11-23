@@ -12,13 +12,13 @@ use super::{
     build_threads, comment_of, people, pr_state, project_segment, repo_ref,
 };
 use crate::error::{Error, Result};
-use crate::forge::INBOX_LIMIT;
-use crate::http::{Method, Url};
+use crate::forge::{INBOX_LIMIT, REPO_PAGE};
+use crate::http::{HttpRequest, Method, Url};
 use crate::issues::tidy_links;
 use crate::model::{
     Comment, ForgeKind, Issue, IssueId, IssueLink, IssueLinkKind, IssueNumber, IssueSection,
-    IssueState, ItemKind, ItemRef, ItemState, Label, LinkedItem, Milestone, PrNumber, RepoRef,
-    Thread, ThreadId, Timestamp, User,
+    IssueState, ItemKind, ItemRef, ItemState, Label, LinkedItem, ListState, Milestone, Page,
+    PrNumber, RepoQuery, RepoRef, Thread, ThreadId, Timestamp, User,
 };
 
 /// Where a work item's parent and children are.
@@ -448,6 +448,47 @@ pub(super) async fn issue_inbox(gitlab: &GitLab, section: &IssueSection) -> Resu
         }
     };
     gitlab.issue_rows(url, fallback).await
+}
+
+/// One page of a project's issues; the next page is the one
+/// `X-Next-Page` names.
+pub(super) async fn repo_issues(gitlab: &GitLab, query: &RepoQuery) -> Result<Page<Issue>> {
+    let state = match query.state {
+        ListState::Open => "opened",
+        ListState::Closed => "closed",
+        ListState::Merged => {
+            return Err(Error::Unsupported {
+                kind: ForgeKind::GitLab,
+                feature: "merged issues",
+            });
+        }
+    };
+    let repo = &query.repo;
+    let path = format!("projects/{}/issues", project_segment(repo));
+    let per_page = REPO_PAGE.to_string();
+    let page = query.after.as_deref().unwrap_or("1");
+    let mut params = vec![("state", state), ("per_page", &per_page), ("page", page)];
+    let words = query.search.trim();
+    if !words.is_empty() {
+        params.push(("search", words));
+    }
+    let mut url = gitlab.rest_url(&path, &params)?;
+    with_list_defaults(&mut url);
+    let request = HttpRequest::get(url);
+    let describe = request.describe();
+    let response = gitlab.http.send(request).await?;
+    let next = response
+        .header("x-next-page")
+        .map(str::trim)
+        .filter(|page| !page.is_empty())
+        .map(str::to_owned);
+    let rows: Vec<RestIssue> = response.json(&describe)?;
+    let host = gitlab.http.host();
+    let items = rows
+        .into_iter()
+        .map(|row| row.into_issue(host, Some(repo)))
+        .collect::<Result<_>>()?;
+    Ok(Page { items, next })
 }
 
 pub(super) async fn issue(gitlab: &GitLab, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {

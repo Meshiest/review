@@ -163,6 +163,14 @@ pub struct Capabilities {
     pub issue_links: LinkKinds,
     /// Where a pull request's closing issues come from.
     pub closing_issues: ClosingSource,
+    /// A repository's merged pull requests list apart from the closed ones
+    /// ([`crate::model::ListState::Merged`]): GitHub `is:merged`, GitLab
+    /// `state: merged`. Forgejo's `state=closed` lists both.
+    pub merged_filter: bool,
+    /// A repository's pull requests can be searched by text
+    /// ([`crate::model::RepoQuery::search`]): GitHub search, GitLab
+    /// `search`. Forgejo's pull request list has no text filter.
+    pub pull_search: bool,
 }
 
 impl Capabilities {
@@ -201,6 +209,8 @@ impl Capabilities {
             mentioned: true,
         },
         closing_issues: ClosingSource::Api,
+        merged_filter: true,
+        pull_search: true,
     };
 
     pub const GITLAB: Self = Self {
@@ -238,6 +248,8 @@ impl Capabilities {
             mentioned: true,
         },
         closing_issues: ClosingSource::Api,
+        merged_filter: true,
+        pull_search: true,
     };
 
     /// Forgejo, gated on the server version (`GET /api/v1/version`): v16 adds
@@ -281,6 +293,8 @@ impl Capabilities {
                 mentioned: true,
             },
             closing_issues: ClosingSource::Description,
+            merged_filter: false,
+            pull_search: false,
         }
     }
 
@@ -424,5 +438,7 @@ mod tests {
         assert!(!forgejo.issue_links.hierarchy && forgejo.issue_links.blocking);
         assert_eq!(forgejo.closing_issues, ClosingSource::Description);
         assert_eq!(github.closing_issues, ClosingSource::Api);
+        assert!(github.merged_filter && gitlab.merged_filter && !forgejo.merged_filter);
+        assert!(github.pull_search && gitlab.pull_search && !forgejo.pull_search);
     }
 }

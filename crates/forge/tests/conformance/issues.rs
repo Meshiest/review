@@ -38,7 +38,7 @@ fn host(kind: ForgeKind) -> &'static str {
     }
 }
 
-fn sandbox(kind: ForgeKind) -> RepoRef {
+pub(crate) fn sandbox(kind: ForgeKind) -> RepoRef {
     let owner = match kind {
         ForgeKind::Forgejo => "cora",
         ForgeKind::GitHub | ForgeKind::GitLab => "Lovelace",
@@ -59,7 +59,10 @@ async fn connect(kind: ForgeKind, http: HttpClient) -> Box<dyn Forge> {
 }
 
 /// A backend replaying `<forge>/<name>.json`, and the replay to check.
-async fn replay(kind: ForgeKind, name: &str) -> (Box<dyn Forge>, Option<Arc<ReplayTransport>>) {
+pub(crate) async fn replay(
+    kind: ForgeKind,
+    name: &str,
+) -> (Box<dyn Forge>, Option<Arc<ReplayTransport>>) {
     let replay = Arc::new(ReplayTransport::load(&fixture_path(kind, name)).unwrap());
     let http = HttpClient::new(
         kind,
@@ -83,7 +86,7 @@ async fn recorded(kind: ForgeKind, name: &str) -> (Box<dyn Forge>, Option<Arc<Re
     replay(kind, name).await
 }
 
-fn all_used(replay: Option<Arc<ReplayTransport>>) {
+pub(crate) fn all_used(replay: Option<Arc<ReplayTransport>>) {
     if let Some(replay) = replay {
         assert_eq!(
             replay.unused(),

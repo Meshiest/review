@@ -3,7 +3,7 @@
 //! and `labels` calls) plus `CloseIssue` and `ReopenIssue`. Issue node ids
 //! (what the mutations take) are asked once per issue (`IssueId`).
 //!
-//! Operations: `IssueInbox`, `Issue`, `IssueComments`, `IssueLinks` (and
+//! Operations: `IssueInbox`, `RepoIssues`, `Issue`, `IssueComments`, `IssueLinks` (and
 //! `SubIssuesPage`, `BlockedByPage`, `BlockingPage`, `ClosedByPage`,
 //! `CrossReferencesPage` past the first page), `PullRequestClosingIssues`,
 //! `IssueOrPullRequest`, `IssueId`, `CloseIssue`, `ReopenIssue`.
@@ -19,12 +19,12 @@ use super::{
     writes,
 };
 use crate::error::{Error, Result};
-use crate::forge::INBOX_LIMIT;
+use crate::forge::{INBOX_LIMIT, REPO_PAGE};
 use crate::issues::tidy_links;
 use crate::model::{
     CloseReason, Comment, ForgeKind, Issue, IssueId, IssueLink, IssueLinkKind, IssueNumber,
-    IssueSection, IssueState, ItemKind, ItemRef, ItemState, Label, LinkedItem, Milestone, PrNumber,
-    RepoRef, Thread, Timestamp, User,
+    IssueSection, IssueState, ItemKind, ItemRef, ItemState, Label, LinkedItem, ListState,
+    Milestone, Page, PrNumber, RepoQuery, RepoRef, Thread, Timestamp, User,
 };
 
 macro_rules! issue_fields {
@@ -96,6 +96,15 @@ macro_rules! first_page {
 const ISSUE_INBOX: &str = concat!(
     "query IssueInbox($query:String!,$first:Int!){search(type:ISSUE,query:$query,first:$first){\
      nodes{__typename ... on Issue{",
+    issue_fields!(),
+    "}}}}"
+);
+
+const REPO_ISSUES: &str = concat!(
+    "query RepoIssues($query:String!,$first:Int!,$after:String){\
+     search(type:ISSUE,query:$query,first:$first,after:$after){",
+    page_info!(),
+    " nodes{__typename ... on Issue{",
     issue_fields!(),
     "}}}}"
 );
@@ -478,6 +487,46 @@ pub(super) async fn issue_inbox(github: &GitHub, section: &IssueSection) -> Resu
         .take(INBOX_LIMIT)
         .map(|node| github.issue_from(*node, fallback))
         .collect()
+}
+
+pub(super) async fn repo_issues(github: &GitHub, query: &RepoQuery) -> Result<Page<Issue>> {
+    let state = match query.state {
+        ListState::Open => "is:open",
+        ListState::Closed => "is:closed",
+        ListState::Merged => {
+            return Err(Error::Unsupported {
+                kind: ForgeKind::GitHub,
+                feature: "merged issues",
+            });
+        }
+    };
+    let envelope: SearchEnvelope = github
+        .query(
+            "RepoIssues",
+            REPO_ISSUES,
+            json!({
+                "query": super::repo_query("is:issue", query, state),
+                "first": REPO_PAGE,
+                "after": query.after,
+            }),
+        )
+        .await?;
+    let (nodes, page) = envelope.search.into_parts();
+    let mut items = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let SearchNode::Issue(node) = node else {
+            continue;
+        };
+        let issue = github.issue_from(*node, Some(&query.repo))?;
+        // Search words may name another repository; its rows stay out.
+        if issue.repo.same_as(&query.repo) {
+            items.push(issue);
+        }
+    }
+    Ok(Page {
+        items,
+        next: page.end_cursor.filter(|_| page.has_next_page),
+    })
 }
 
 /// The search text of an issue inbox section: always issues, newest update

@@ -12,6 +12,8 @@
 //!   newest update first. [`InboxSection::Query`] is REST `GET
 //!   /merge_requests?<query>`, whose rows are then loaded with GraphQL
 //!   `project.mergeRequests(iids)` so every row has refs and CI.
+//! - `repo_pull_requests`: one page of GraphQL `project.mergeRequests` in a
+//!   state, with `search`, from a cursor.
 //! - `pull_request`: GraphQL `project.mergeRequest(iid)`. `merge_base` is
 //!   `diffRefs.baseSha`; `base.sha` is `diffRefs.startSha` (the target branch
 //!   tip the diff was made against), `head.sha` is `diffRefs.headSha`.
@@ -62,7 +64,7 @@ use tokio::sync::OnceCell;
 
 use crate::capabilities::Capabilities;
 use crate::error::{Error, Result};
-use crate::forge::{Forge, INBOX_LIMIT};
+use crate::forge::{Forge, INBOX_LIMIT, REPO_PAGE};
 use crate::http::{HttpClient, HttpRequest, Url};
 use crate::model::{
     AccountKind, Anchor, BranchRef, CheckRun, CheckRunId, CiState, Comment, CommentId, DiffStat,
@@ -76,6 +78,7 @@ use crate::model::{
     Verdict,
 };
 use crate::model::{CloseReason, Issue, IssueLink, IssueNumber, IssueSection};
+use crate::model::{ListState, Page, RepoQuery};
 use crate::people::PickerCache;
 use crate::stack::stack_by_base_branch;
 
@@ -289,6 +292,55 @@ impl GitLab {
         Ok(found)
     }
 
+    /// One page of a project's merge requests in a state, with the search
+    /// words.
+    async fn repo_page(&self, query: &RepoQuery) -> Result<Page<PullRequest>> {
+        let state = match query.state {
+            ListState::Open => "opened",
+            ListState::Closed => "closed",
+            ListState::Merged => "merged",
+        };
+        let text = format!(
+            "query RepoMergeRequests($path: ID!, $state: MergeRequestState, $search: String, $first: Int!, $after: String) {{
+               project(fullPath: $path) {{
+                 mergeRequests(state: $state, search: $search, sort: UPDATED_DESC, first: $first, after: $after) {{ {CONNECTION} }}
+               }}
+             }}
+             {MR_FIELDS}"
+        );
+        let search = Some(query.search.trim()).filter(|words| !words.is_empty());
+        let variables = json!({
+            "path": query.repo.path(),
+            "state": state,
+            "search": search,
+            "first": REPO_PAGE,
+            "after": query.after,
+        });
+        let mut data: Value = self.query("RepoMergeRequests", &text, variables).await?;
+        let connection = data
+            .pointer_mut("/project/mergeRequests")
+            .map(Value::take)
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| Error::NotFound {
+                request: format!("RepoMergeRequests {}", query.repo),
+            })?;
+        let connection: Connection<GqlMr> =
+            serde_json::from_value(connection).map_err(|err| Error::Decode {
+                request: "RepoMergeRequests".to_owned(),
+                reason: err.to_string(),
+            })?;
+        let items = connection
+            .nodes
+            .iter()
+            .map(|mr| to_pull_request(self.http.host(), mr))
+            .collect::<Result<_>>()?;
+        let page = connection.page_info.unwrap_or_default();
+        Ok(Page {
+            items,
+            next: page.end_cursor.filter(|_| page.has_next_page),
+        })
+    }
+
     /// The free query: REST finds the merge requests, GraphQL loads them.
     async fn inbox_query(&self, query: &str) -> Result<Vec<PullRequest>> {
         let mut url = self.rest_url("merge_requests", &[])?;
@@ -416,6 +468,10 @@ impl Forge for GitLab {
             }
             InboxSection::Query(query) => self.inbox_query(query).await,
         }
+    }
+
+    async fn repo_pull_requests(&self, query: &RepoQuery) -> Result<Page<PullRequest>> {
+        self.repo_page(query).await
     }
 
     async fn pull_request(&self, repo: &RepoRef, number: PrNumber) -> Result<PullRequest> {
@@ -739,6 +795,10 @@ impl Forge for GitLab {
 
     async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
         issues::issue_inbox(self, section).await
+    }
+
+    async fn repo_issues(&self, query: &RepoQuery) -> Result<Page<Issue>> {
+        issues::repo_issues(self, query).await
     }
 
     async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {

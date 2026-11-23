@@ -30,5 +30,6 @@ mod gitlab_writes;
 mod issues;
 mod lifecycle;
 mod people;
+mod repo_lists;
 mod review_state;
 mod stacks;

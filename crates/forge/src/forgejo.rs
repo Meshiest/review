@@ -9,6 +9,9 @@
 //!   `GET /repos/{o}/{r}/pulls/{i}` for each (bounded concurrency). A repo:
 //!   `GET /repos/{o}/{r}/pulls?state=open`. Lists send no ETag; they paginate
 //!   with `page` and `limit` and report `X-Total-Count`.
+//! - `repo_pull_requests`: one page of `GET /repos/{o}/{r}/pulls?state=`,
+//!   without reviews; the cursor is the page number. No merged-only state
+//!   and no text search.
 //! - `pull_request`: `GET /repos/{o}/{r}/pulls/{i}` (`draft`, `merged`,
 //!   `merge_base`, `requested_reviewers`), `GET .../reviews` for reviewer
 //!   states, `GET .../commits/{sha}/status` for `ci` [F6].
@@ -45,7 +48,7 @@ use tokio::task::JoinSet;
 
 use crate::capabilities::{Capabilities, ForgejoVersion};
 use crate::error::{Error, Result};
-use crate::forge::{Forge, INBOX_LIMIT};
+use crate::forge::{Forge, INBOX_LIMIT, REPO_PAGE};
 use crate::http::{HttpClient, HttpRequest, Url};
 use crate::issues::KindCache;
 use crate::model::{
@@ -59,6 +62,7 @@ use crate::model::{
     PendingComment, PendingReview, PullRequestPulse, Review, Verdict,
 };
 use crate::model::{CloseReason, Issue, IssueLink, IssueNumber, IssueSection, ItemKind};
+use crate::model::{ListState, Page, RepoQuery};
 use crate::people::PickerCache;
 use crate::stack::stack_by_base_branch;
 
@@ -560,6 +564,43 @@ impl Forge for Forgejo {
         issues::issue_inbox(self, section).await
     }
 
+    async fn repo_pull_requests(&self, query: &RepoQuery) -> Result<Page<PullRequest>> {
+        let state = match query.state {
+            ListState::Open => "open",
+            ListState::Closed => "closed",
+            ListState::Merged => {
+                return Err(Error::Unsupported {
+                    kind: ForgeKind::Forgejo,
+                    feature: "merged pull requests apart from closed ones",
+                });
+            }
+        };
+        if !query.search.trim().is_empty() {
+            return Err(Error::Unsupported {
+                kind: ForgeKind::Forgejo,
+                feature: "searching pull requests",
+            });
+        }
+        let repo = &query.repo;
+        let (rows, next): (Vec<ApiPull>, _) = self
+            .api
+            .page(
+                &["repos", &repo.owner, &repo.name, "pulls"],
+                &[("state", state), ("sort", "recentupdate")],
+                query.after.as_deref(),
+            )
+            .await?;
+        let items = rows
+            .into_iter()
+            .map(|row| row.into_pull_request(&self.api.host, repo, &[], None))
+            .collect();
+        Ok(Page { items, next })
+    }
+
+    async fn repo_issues(&self, query: &RepoQuery) -> Result<Page<Issue>> {
+        issues::repo_issues(self, query).await
+    }
+
     async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {
         issues::issue(self, repo, number).await
     }
@@ -771,6 +812,41 @@ impl Api {
         }
         all.truncate(max);
         Ok(all)
+    }
+
+    /// One page of a list endpoint, [`REPO_PAGE`] rows from page `after`
+    /// (the first when `None`), and the next page's number while
+    /// `X-Total-Count` says there are more.
+    async fn page<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        after: Option<&str>,
+    ) -> Result<(Vec<T>, Option<String>)> {
+        let page: u32 = match after {
+            Some(after) => after.parse().map_err(|_| Error::Config {
+                host: self.host.clone(),
+                reason: format!("not a page number: {after:?}"),
+            })?,
+            None => 1,
+        };
+        let (limit, number) = (REPO_PAGE.to_string(), page.to_string());
+        let mut full: Vec<(&str, &str)> = query.to_vec();
+        full.push(("limit", &limit));
+        full.push(("page", &number));
+        let request = HttpRequest::get(self.url(segments, &full)?);
+        let describe = request.describe();
+        let response = self.http.send(request).await?;
+        let total: Option<usize> = response
+            .header("x-total-count")
+            .and_then(|value| value.trim().parse().ok());
+        let rows: Vec<T> = response.json(&describe)?;
+        let seen = (page as usize - 1) * REPO_PAGE + rows.len();
+        let more = match total {
+            Some(total) => seen < total && !rows.is_empty(),
+            None => rows.len() >= REPO_PAGE,
+        };
+        Ok((rows, more.then(|| (page + 1).to_string())))
     }
 
     async fn pull(&self, repo: &RepoRef, number: PrNumber) -> Result<ApiPull> {

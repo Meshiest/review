@@ -8,6 +8,8 @@
 //! - `Inbox` [G8]: `search(type: ISSUE)` with `is:pr is:open
 //!   review-requested:@me`, `author:@me` or `repo:o/r`. `review-requested`,
 //!   not `user-review-requested`, which drops team requests.
+//! - `RepoPullRequests`: one page of `search(type: ISSUE)` with `is:pr
+//!   repo:o/r`, a state and the search words, from a cursor.
 //! - `PullRequest`: `repository.pullRequest` with refs, `reviewDecision`,
 //!   `reviewRequests`, `latestReviews`, labels, stats and the head commit's
 //!   rollup state.
@@ -38,7 +40,7 @@ use serde_json::{Value, json};
 
 use crate::capabilities::Capabilities;
 use crate::error::{Error, Result};
-use crate::forge::{Forge, INBOX_LIMIT};
+use crate::forge::{Forge, INBOX_LIMIT, REPO_PAGE};
 use crate::http::{HttpClient, Url};
 use crate::issues::KindCache;
 use crate::model::{
@@ -53,6 +55,7 @@ use crate::model::{
     PendingComment, PendingReview, PullRequestPulse, Review, Verdict,
 };
 use crate::model::{CloseReason, Issue, IssueId, IssueLink, IssueNumber, IssueSection, ItemKind};
+use crate::model::{ListState, Page, RepoQuery};
 use crate::people::PickerCache;
 use crate::stack::stack_by_base_branch;
 
@@ -210,6 +213,15 @@ const INBOX: &str = concat!(
     "}}}}"
 );
 
+const REPO_PULLS: &str = concat!(
+    "query RepoPullRequests($query:String!,$first:Int!,$after:String){\
+     search(type:ISSUE,query:$query,first:$first,after:$after){",
+    page_info!(),
+    " nodes{... on PullRequest{",
+    pull_request_fields!(),
+    "}}}}"
+);
+
 const PULL_REQUEST: &str = on_pull_request!("PullRequest", pull_request_fields!());
 
 const THREADS: &str = on_pull_request!("PullRequestThreads", conversation_fields!());
@@ -316,6 +328,34 @@ pub fn inbox_query(section: &InboxSection) -> String {
     } else {
         format!("is:pr {terms} sort:updated-desc")
     }
+}
+
+/// The search text of one page of a repository's list: `kind` (`is:pr` or
+/// `is:issue`), the repository, `state` and the search words, newest update
+/// first unless the words sort.
+#[must_use]
+pub fn repo_query(kind: &str, query: &RepoQuery, state: &str) -> String {
+    let words = query.search.trim();
+    let mut text = format!("{kind} repo:{} {state}", query.repo.path());
+    if !words.is_empty() {
+        text.push(' ');
+        text.push_str(words);
+    }
+    if !words.contains("sort:") {
+        text.push_str(" sort:updated-desc");
+    }
+    text
+}
+
+/// The search text of a repository's pull requests in `query`'s state.
+#[must_use]
+pub fn repo_pulls_query(query: &RepoQuery) -> String {
+    let state = match query.state {
+        ListState::Open => "is:open",
+        ListState::Merged => "is:merged",
+        ListState::Closed => "is:closed is:unmerged",
+    };
+    repo_query("is:pr", query, state)
 }
 
 pub struct GitHub {
@@ -686,6 +726,33 @@ impl Forge for GitHub {
             .collect()
     }
 
+    async fn repo_pull_requests(&self, query: &RepoQuery) -> Result<Page<PullRequest>> {
+        let envelope: SearchEnvelope = self
+            .query(
+                "RepoPullRequests",
+                REPO_PULLS,
+                json!({
+                    "query": repo_pulls_query(query),
+                    "first": REPO_PAGE,
+                    "after": query.after,
+                }),
+            )
+            .await?;
+        let (nodes, page) = envelope.search.into_parts();
+        let mut items = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let pr = self.pull_request_from(node, Some(&query.repo))?;
+            // Search words may name another repository; its rows stay out.
+            if pr.repo.same_as(&query.repo) {
+                items.push(pr);
+            }
+        }
+        Ok(Page {
+            items,
+            next: page.end_cursor.filter(|_| page.has_next_page),
+        })
+    }
+
     async fn pull_request(&self, repo: &RepoRef, number: PrNumber) -> Result<PullRequest> {
         let envelope: RepoEnvelope<PullRequestNode> = self
             .query("PullRequest", PULL_REQUEST, variables(repo, number))
@@ -1033,6 +1100,10 @@ impl Forge for GitHub {
 
     async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
         issues::issue_inbox(self, section).await
+    }
+
+    async fn repo_issues(&self, query: &RepoQuery) -> Result<Page<Issue>> {
+        issues::repo_issues(self, query).await
     }
 
     async fn issue(&self, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {

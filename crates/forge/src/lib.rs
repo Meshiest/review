@@ -37,7 +37,7 @@ pub use capabilities::{
     ResolveMode, StackSupport, Suggestions, ViewedSync,
 };
 pub use error::{Error, Result};
-pub use forge::{DESCRIPTION_REFERENCE_LIMIT, Forge, INBOX_LIMIT};
+pub use forge::{DESCRIPTION_REFERENCE_LIMIT, Forge, INBOX_LIMIT, REPO_PAGE};
 pub use hub::{ForgeConfig, ForgeHub, Pending, Request, Response, WatchHandle};
 pub use people::COLLABORATOR_LIMIT;
 pub use stack::stack_by_base_branch;

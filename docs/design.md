@@ -146,7 +146,8 @@ Forge: list_pull_requests, pull_request, threads, checks, job_log (stream),
        submit_review, reply, set_resolved, set_viewed, retry_job,
        mergeability, merge_methods, merge, set_auto_merge, close, reopen,
        set_draft, collaborators, labels, request_reviewers, remove_reviewers,
-       set_assignees, set_labels, capabilities
+       set_assignees, set_labels, repo_pull_requests, repo_issues,
+       capabilities
 Model: PullRequest, Thread { anchor, resolved, outdated, comments },
        Anchor { path, side, line, start_line, commit }, Review, DraftComment,
        Check { run, jobs, steps, state }, Stack,
@@ -258,6 +259,7 @@ the notes below the table.
 | Job list, steps, logs | yes [G6] | partial [L6]: jobs and log, no steps | yes [F7]: jobs per run, steps per job (one request each), logs (v17) |
 | Retry job | yes [G7] | yes [L7] | yes [F8] (v17): API re-run of a job or a run |
 | Inbox: review requested of me, authored by me | yes [G8] | yes [L8] | yes [F9] |
+| A repository's pull requests and issues a page at a time: open, closed, merged, text search | yes, per schema (search `is:merged`, `is:closed is:unmerged`) | yes, per schema (`mergeRequests(state, search)`, REST issues `search`) | partial, per spec: closed pull requests include the merged ones, no pull request search; issues take `q` |
 | Native stacks | yes [G9] | partial [L9]: field exists, not confirmed on a real stack | no: use the base-branch rule |
 | Apply a suggestion through the forge (not the default, see above) | no | yes [L4] | no |
 | Mergeability with blockers, allowed merge methods | yes [G10] | yes [L10] | partial [F10]: `mergeable` plus reviews, and the protection rule when readable; no "computing" state |

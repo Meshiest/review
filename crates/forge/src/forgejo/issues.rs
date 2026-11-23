@@ -29,8 +29,8 @@ use crate::http::Method;
 use crate::issues::tidy_links;
 use crate::model::{
     CloseReason, Comment, ForgeKind, Issue, IssueId, IssueLink, IssueLinkKind, IssueNumber,
-    IssueSection, IssueState, ItemKind, ItemRef, ItemState, LinkedItem, Milestone, PrNumber,
-    RepoRef, Thread, Timestamp, User,
+    IssueSection, IssueState, ItemKind, ItemRef, ItemState, LinkedItem, ListState, Milestone, Page,
+    PrNumber, RepoQuery, RepoRef, Thread, Timestamp, User,
 };
 use crate::refs::{RefContext, references};
 
@@ -328,6 +328,42 @@ pub(super) async fn issue_inbox(forgejo: &Forgejo, section: &IssueSection) -> Re
     });
     issues.truncate(INBOX_LIMIT);
     Ok(issues)
+}
+
+/// One page of a repository's issues, newest first (the list has no
+/// `sort`); the cursor is the page number.
+pub(super) async fn repo_issues(forgejo: &Forgejo, query: &RepoQuery) -> Result<Page<Issue>> {
+    let state = match query.state {
+        ListState::Open => "open",
+        ListState::Closed => "closed",
+        ListState::Merged => {
+            return Err(Error::Unsupported {
+                kind: ForgeKind::Forgejo,
+                feature: "merged issues",
+            });
+        }
+    };
+    let repo = &query.repo;
+    let mut params = vec![("state", state), ("type", "issues")];
+    let words = query.search.trim();
+    if !words.is_empty() {
+        params.push(("q", words));
+    }
+    let (rows, next): (Vec<ApiIssue>, _) = forgejo
+        .api
+        .page(
+            &["repos", &repo.owner, &repo.name, "issues"],
+            &params,
+            query.after.as_deref(),
+        )
+        .await?;
+    let host = &forgejo.api.host;
+    let items = rows
+        .into_iter()
+        .filter(|row| row.pull_request.is_none())
+        .map(|row| row.into_issue(host, repo))
+        .collect();
+    Ok(Page { items, next })
 }
 
 pub(super) async fn issue(forgejo: &Forgejo, repo: &RepoRef, number: IssueNumber) -> Result<Issue> {

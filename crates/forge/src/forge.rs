@@ -4,21 +4,24 @@ use crate::capabilities::Capabilities;
 #[cfg(doc)]
 use crate::capabilities::{ReplyMode, ResolveMode, ViewedSync};
 use crate::error::{Error, Result};
-#[cfg(doc)]
-use crate::model::PendingPlace;
 use crate::model::{
     CheckRun, CiDetail, CiJob, CiRun, CiState, CloseReason, Comment, CommentId, ForgeKind,
     InboxSection, Issue, IssueLink, IssueNumber, IssueSection, ItemKind, JobId, Label, LogChunk,
-    MergeOptions, MergeSettings, Mergeability, NewComment, PendingComment, PendingReview, PrNumber,
-    PullRequest, PullRequestPulse, RepoRef, Review, ReviewId, RunId, Sha, Snapshot, Stack,
-    SuggestionId, Thread, ThreadId, User, Verdict, ViewedFile,
+    MergeOptions, MergeSettings, Mergeability, NewComment, Page, PendingComment, PendingReview,
+    PrNumber, PullRequest, PullRequestPulse, RepoQuery, RepoRef, Review, ReviewId, RunId, Sha,
+    Snapshot, Stack, SuggestionId, Thread, ThreadId, User, Verdict, ViewedFile,
 };
+#[cfg(doc)]
+use crate::model::{ListState, PendingPlace};
 #[cfg(doc)]
 use crate::people::COLLABORATOR_LIMIT;
 
 /// Most pull requests (or issues) one inbox call returns (most recently
 /// updated first).
 pub const INBOX_LIMIT: usize = 100;
+
+/// Most pull requests (or issues) one page of a repository's list holds.
+pub const REPO_PAGE: usize = 25;
 
 /// Most references in a pull request's description that Forgejo's
 /// [`Forge::pull_request_links`] looks up, one request each.
@@ -654,6 +657,34 @@ pub trait Forge: Send + Sync + 'static {
     async fn issue_inbox(&self, section: &IssueSection) -> Result<Vec<Issue>> {
         let _ = section;
         unsupported(self.kind(), "issues")
+    }
+
+    /// One page of a repository's pull requests in a state, at most
+    /// [`REPO_PAGE`], most recently updated first: what its web page lists.
+    /// A state or a search the forge lacks ([`Capabilities::merged_filter`],
+    /// [`Capabilities::pull_search`]) is `Unsupported`.
+    ///
+    /// - GitHub: `search(type: ISSUE)` with `is:pr repo:o/r` and `is:open`,
+    ///   `is:merged` or `is:closed is:unmerged`, then the search words.
+    /// - GitLab: `project(fullPath).mergeRequests(state, search)`.
+    /// - Forgejo: `GET /repos/{o}/{r}/pulls?state=open|closed`, without
+    ///   reviews (the rows have no verdicts).
+    async fn repo_pull_requests(&self, query: &RepoQuery) -> Result<Page<PullRequest>> {
+        let _ = query;
+        unsupported(self.kind(), "repository pull requests")
+    }
+
+    /// One page of a repository's issues in a state, at most [`REPO_PAGE`],
+    /// most recently updated first (Forgejo: newest first, its list has no
+    /// sort). [`ListState::Merged`] is `Unsupported`.
+    ///
+    /// - GitHub: `search(type: ISSUE)` with `is:issue repo:o/r is:open` or
+    ///   `is:closed`, then the search words.
+    /// - GitLab: `GET /projects/:id/issues?state=opened|closed&search=`.
+    /// - Forgejo: `GET /repos/{o}/{r}/issues?type=issues&state=&q=`.
+    async fn repo_issues(&self, query: &RepoQuery) -> Result<Page<Issue>> {
+        let _ = query;
+        unsupported(self.kind(), "repository issues")
     }
 
     /// One issue. A pull request's number is [`Error::NotFound`].
