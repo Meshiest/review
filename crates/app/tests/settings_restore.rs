@@ -61,6 +61,7 @@ fn changed() -> Settings {
         },
         conversation: app::settings::ConversationSettings {
             threads: app::settings::ThreadStyle::Compact,
+            hide_resolved: true,
         },
         diff: app::settings::DiffSettings {
             split_ratio: Some(0.4),

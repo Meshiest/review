@@ -292,6 +292,16 @@ impl ConversationPanel {
         appearance::update_quiet(cx, |settings| settings.conversation.threads = style);
     }
 
+    /// Whether resolved inline threads are left out: the user's setting.
+    pub fn hide_resolved(cx: &App) -> bool {
+        cx.try_global::<Appearance>()
+            .is_some_and(|a| a.settings.conversation.hide_resolved)
+    }
+
+    fn set_hide_resolved(hide: bool, cx: &mut App) {
+        appearance::update_quiet(cx, |settings| settings.conversation.hide_resolved = hide);
+    }
+
     /// Reads the code of `threads` on `key`'s diff off the main thread, once
     /// per diff and thread list.
     fn ensure_code(
@@ -576,11 +586,10 @@ impl ConversationPanel {
             .border_color(if highlighted { c.focus } else { c.border })
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id = id.clone();
-                this.session
-                    .update(cx, |session, cx| session.jump_to_thread(id, true, cx));
-            }))
+            .on_click({
+                let (nav, key) = (self.nav.clone(), pr.clone());
+                move |_, _, cx| nav.update(cx, |nav, cx| nav.set_folded(&key, &id, false, cx))
+            })
             .child(self.fold_toggle(thread, pr, true, t))
             .child(
                 Icon::new(IconName::MessageSquare)
@@ -660,6 +669,7 @@ impl ConversationPanel {
         let jump = {
             let (session, id) = (self.session.clone(), id.clone());
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
                 let id = id.clone();
                 session.update(cx, |session, cx| session.jump_to_thread(id, true, cx));
             }
@@ -681,6 +691,11 @@ impl ConversationPanel {
             .flex_none()
             .gap(px(8.0))
             .items_center()
+            .cursor_pointer()
+            .on_click({
+                let (nav, key, id) = (self.nav.clone(), pr.clone(), id.clone());
+                move |_, _, cx| nav.update(cx, |nav, cx| nav.set_folded(&key, &id, true, cx))
+            })
             .child(self.fold_toggle(thread, pr, false, t))
             .child(
                 Icon::new(IconName::MessageSquare)
@@ -944,11 +959,26 @@ impl Render for ConversationPanel {
         }
         self.bodies.set_refs(refs);
         let style = Self::thread_style(cx);
-        let any_expanded = {
+        let hide_resolved = Self::hide_resolved(cx);
+        let (any_expanded, entries, hidden) = {
             let nav = self.nav.read(cx);
-            threads
-                .iter()
-                .any(|t| t.anchor.is_some() && !nav.is_folded(&key, &t.id, t.is_resolved(), style))
+            // A resolved thread asked for from elsewhere still shows.
+            let left_out = |t: &Thread| {
+                hide_resolved
+                    && t.anchor.is_some()
+                    && t.is_resolved()
+                    && !nav.is_highlighted(&key, &t.id)
+                    && nav.pending_reveal(&key) != Some(&t.id)
+            };
+            let any_expanded = threads.iter().any(|t| {
+                t.anchor.is_some()
+                    && !left_out(t)
+                    && !nav.is_folded(&key, &t.id, t.is_resolved(), style)
+            });
+            let (entries, hidden): (Vec<_>, Vec<_>) = timeline(&threads)
+                .into_iter()
+                .partition(|e| !matches!(e, Entry::Inline(t) if left_out(t)));
+            (any_expanded, entries, hidden.len())
         };
         let has_diff = diff.is_some();
         if any_expanded {
@@ -984,7 +1014,6 @@ impl Render for ConversationPanel {
         } else {
             self.markdown("description", &pr.description, &t, cx)
         };
-        let entries = timeline(&threads);
         let inline = entries
             .iter()
             .filter(|e| matches!(e, Entry::Inline(_)))
@@ -1023,6 +1052,12 @@ impl Render for ConversationPanel {
             move |option| *option == style,
             |option, _, cx| Self::set_thread_style(*option, cx),
         );
+        let resolved_toggle = ui::toggle_group(
+            cx,
+            [((), "hide-resolved", "Hide resolved")],
+            move |()| hide_resolved,
+            move |(), _, cx| Self::set_hide_resolved(!hide_resolved, cx),
+        );
         let timeline_header = h_flex()
             .pt(px(4.0))
             .gap(px(8.0))
@@ -1036,10 +1071,16 @@ impl Render for ConversationPanel {
                     .child("Activity"),
             )
             .child(div().flex_1().min_w_0().truncate().child(format!(
-                "{} entries, {inline} inline thread{}",
+                "{} entries, {inline} inline thread{}{}",
                 entries.len(),
-                if inline == 1 { "" } else { "s" }
+                if inline == 1 { "" } else { "s" },
+                if hidden == 0 {
+                    String::new()
+                } else {
+                    format!(", {hidden} resolved hidden")
+                }
             )))
+            .child(resolved_toggle)
             .child(style_toggle);
 
         let body = v_flex()
