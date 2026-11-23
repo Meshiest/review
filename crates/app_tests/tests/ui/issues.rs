@@ -238,6 +238,54 @@ fn the_issues_group_into_a_tree_by_repository(cx: &mut TestAppContext) {
     assert!(!shell.drawn("issue-tree"));
 }
 
+#[gpui::test]
+fn grouped_by_org_the_issues_sit_under_their_owners(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    shell.keys("ctrl-shift-i");
+    let issues = issues(&mut shell);
+    let open = shell.update(|_, cx| issues.read(cx).inbox().issues.len());
+    shell.click("issue-group-by-org");
+    assert!(shell.update(|_, cx| issues.read(cx).grouped_by_org()));
+    assert!(
+        shell.drawn("issue-tree"),
+        "the org switch alone makes the tree"
+    );
+    for org in [
+        "forgejo.example.com/cora",
+        "github.com/acme",
+        "gitlab.com/acme",
+    ] {
+        assert!(shell.drawn(&format!("issue-org-{org}")), "{org}");
+    }
+    assert!(
+        !shell.drawn("issue-repo-group-api"),
+        "the issues straight under their owner"
+    );
+    assert_eq!(tree_rows(&mut shell).len(), open, "each issue once");
+    let (org, row) = (
+        shell.bounds_of("issue-org-github.com/acme"),
+        shell.bounds_of("issue-row-tree-api-1290"),
+    );
+    assert!(row.top() >= org.bottom());
+
+    shell.click("issue-group-by-repo");
+    assert!(shell.drawn("issue-repo-group-api"), "and by repository too");
+    let repo = shell.bounds_of("issue-repo-group-api");
+    assert!(repo.top() >= org.bottom(), "under its owner");
+    assert_eq!(tree_rows(&mut shell).len(), open);
+
+    shell.click("issue-org-github.com/acme");
+    assert!(!shell.drawn("issue-repo-group-api"), "the owner folded");
+    assert_eq!(tree_count(&mut shell, "web"), 3, "gitlab.com's acme stays");
+    assert!(shell.update(|_, cx| issues.read(cx).is_org_folded("github.com", "acme")));
+    shell.click("issue-org-github.com/acme");
+    assert!(shell.drawn("issue-repo-group-api"));
+
+    shell.click("issue-group-by-org");
+    shell.click("issue-group-by-repo");
+    assert!(shell.drawn("issue-section-0"), "back to the sections");
+}
+
 /// The Issues section's part of a saved layout.
 fn saved_issues(state: &DockAreaState) -> SavedIssues {
     let sidebar = state.left_dock.as_ref().expect("the sidebar is saved");
@@ -274,6 +322,7 @@ fn the_issue_tree_and_its_folds_are_saved_with_the_layout(
             group_by_repo: true,
             folded: Vec::new(),
             folded_repos: vec![web.clone()],
+            ..SavedIssues::default()
         }
     );
 

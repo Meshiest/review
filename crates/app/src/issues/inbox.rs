@@ -2,7 +2,10 @@
 //! the issue inbox under the header the pull request inbox draws, its rows
 //! the issue's state, title, reference, author, age, labels and comments.
 //! Grouped by repository, it is one tree instead: each repository under
-//! the pull request inbox's group header, each issue once. A click opens
+//! the pull request inbox's group header, each issue once. Grouped by org,
+//! the tree has a header per owner (a GitLab group with its subgroups),
+//! with its repositories under it, or its issues when not grouped by
+//! repository too. A click opens
 //! the issue in the preview tab, a double click keeps it. The section's tab
 //! counts the issues, groups them and refreshes them.
 
@@ -24,7 +27,8 @@ use theme::Theme;
 use super::{IssueKey, Issues};
 use crate::inbox::{
     ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, RepoGroup, ToggleFold, by_repo,
-    forge_menu, group_toggle as group_switch, header_row, matches_filter, repo_group_row,
+    forge_menu, group_toggle as group_switch, header_row, matches_filter, org_id, org_row,
+    repo_group_row,
 };
 use crate::session::OpenMode;
 use crate::side_column::item_style;
@@ -48,8 +52,11 @@ pub struct InboxUi {
     /// contains it.
     text: String,
     group_by_repo: bool,
+    group_by_org: bool,
     folded: HashSet<SharedString>,
     folded_repos: HashSet<String>,
+    /// Lowercased `host/owner`s of the tree.
+    folded_orgs: HashSet<String>,
     pub(crate) refresh_slots: SpinnerSlots,
     _filter: Option<Subscription>,
 }
@@ -59,12 +66,17 @@ pub struct InboxUi {
 #[serde(default)]
 pub struct SavedIssues {
     pub group_by_repo: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group_by_org: bool,
     /// Folded sections, by title.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<String>,
     /// Folded repositories of the tree, by [`repo_id`](crate::inbox::repo_id).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folded_repos: Vec<String>,
+    /// Folded owners of the tree, as lowercased `host/owner`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folded_orgs: Vec<String>,
 }
 
 /// What the Issues section draws from, for its panel and body to follow.
@@ -179,18 +191,49 @@ impl Issues {
         self.ui.folded_repos.contains(id)
     }
 
+    /// Whether the tree has a header per owner.
+    #[must_use]
+    pub fn grouped_by_org(&self) -> bool {
+        self.ui.group_by_org
+    }
+
+    pub fn set_grouped_by_org(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        if self.ui.group_by_org != grouped {
+            self.ui.group_by_org = grouped;
+            layout_changed(cx);
+        }
+    }
+
+    /// Folds or unfolds the issues of `owner` on `host` in the tree.
+    pub fn toggle_org(&mut self, host: &str, owner: &str, cx: &mut Context<Self>) {
+        let org = org_id(host, owner);
+        if !self.ui.folded_orgs.remove(&org) {
+            self.ui.folded_orgs.insert(org);
+        }
+        layout_changed(cx);
+    }
+
+    #[must_use]
+    pub fn is_org_folded(&self, host: &str, owner: &str) -> bool {
+        self.ui.folded_orgs.contains(&org_id(host, owner))
+    }
+
     /// What the layout saves of the section, sorted so an unchanged one
     /// saves the same.
     #[must_use]
     pub fn saved_ui(&self) -> SavedIssues {
         let mut folded: Vec<String> = self.ui.folded.iter().map(ToString::to_string).collect();
         let mut folded_repos: Vec<String> = self.ui.folded_repos.iter().cloned().collect();
+        let mut folded_orgs: Vec<String> = self.ui.folded_orgs.iter().cloned().collect();
         folded.sort();
         folded_repos.sort();
+        folded_orgs.sort();
         SavedIssues {
             group_by_repo: self.ui.group_by_repo,
+            group_by_org: self.ui.group_by_org,
             folded,
             folded_repos,
+            folded_orgs,
         }
     }
 
@@ -199,6 +242,8 @@ impl Issues {
         self.ui.group_by_repo = saved.group_by_repo;
         self.ui.folded = saved.folded.into_iter().map(SharedString::from).collect();
         self.ui.folded_repos = saved.folded_repos.into_iter().collect();
+        self.ui.group_by_org = saved.group_by_org;
+        self.ui.folded_orgs = saved.folded_orgs.into_iter().collect();
         cx.notify();
     }
 
@@ -222,19 +267,36 @@ fn layout_changed(cx: &mut Context<Issues>) {
     }
 }
 
-/// The "Group by repo" switch, in the section's tab.
+/// The "Group by org" and "Group by repo" switches, in the section's tab.
 pub fn group_toggle(t: &Theme, cx: &App) -> Option<AnyElement> {
     let issues = Issues::try_global(cx)?;
-    let grouped = issues.read(cx).ui.group_by_repo;
-    Some(group_switch(
+    let (by_org, by_repo) = (
+        issues.read(cx).ui.group_by_org,
+        issues.read(cx).ui.group_by_repo,
+    );
+    let org = {
+        let issues = issues.clone();
+        group_switch("issue-group-by-org", "Group by org", by_org, t, move |cx| {
+            issues.update(cx, |issues, cx| issues.set_grouped_by_org(!by_org, cx));
+        })
+    };
+    let repo = group_switch(
         "issue-group-by-repo",
         "Group by repo",
-        grouped,
+        by_repo,
         t,
         move |cx| {
-            issues.update(cx, |issues, cx| issues.set_grouped_by_repo(!grouped, cx));
+            issues.update(cx, |issues, cx| issues.set_grouped_by_repo(!by_repo, cx));
         },
-    ))
+    );
+    Some(
+        h_flex()
+            .flex_none()
+            .gap(px(2.0))
+            .child(org)
+            .child(repo)
+            .into_any_element(),
+    )
 }
 
 /// The filter box's row, at the top of the section. `Esc` in it empties it.
@@ -258,7 +320,7 @@ pub fn filter_row(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 }
 
 /// The sections, each under its header, folded ones as their header alone;
-/// grouped by repository, the tree.
+/// grouped by repository or by org, the tree.
 pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
     let Some(issues) = Issues::try_global(cx) else {
         return div().into_any_element();
@@ -269,7 +331,7 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         return ui::empty_note(cx, "No issue sections: add a forge to the config")
             .into_any_element();
     }
-    if this.ui.group_by_repo {
+    if this.ui.group_by_repo || this.ui.group_by_org {
         return tree(&issues, t, cx);
     }
     let focused = this.focused().cloned();
@@ -354,19 +416,84 @@ fn nothing(filtering: bool, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The tree by repository: each repository with the issues the filter
-/// leaves in, in the order its newest appears, and under it, unless folded,
-/// those issues, each once however many sections list it.
+/// The tree: by org, a header per owner in the order its newest issue
+/// appears, and under it, unless folded, its repositories or its issues; by
+/// repository alone, the repositories. Each issue shows once however many
+/// sections list it.
 fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
     let this = issues.read(cx);
     let inbox = this.inbox().clone();
-    let focused = this.focused().cloned();
-    let groups = by_repo(
-        inbox.issues.iter().filter(|issue| this.shown(issue)),
-        |issue| &issue.repo,
-    );
+    let shown: Vec<&Issue> = inbox
+        .issues
+        .iter()
+        .filter(|issue| this.shown(issue))
+        .collect();
     let mut rows = Vec::new();
-    for (id, members) in &groups {
+    if this.ui.group_by_org {
+        let mut orgs: Vec<(String, Vec<&Issue>)> = Vec::new();
+        for issue in shown {
+            let id = org_id(&issue.repo.host, &issue.repo.owner);
+            match orgs.iter_mut().find(|(org, _)| *org == id) {
+                Some((_, list)) => list.push(issue),
+                None => orgs.push((id, vec![issue])),
+            }
+        }
+        for (_, list) in orgs {
+            let repo = &list[0].repo;
+            let (host, owner) = (repo.host.clone(), repo.owner.clone());
+            let folded = this.is_org_folded(&host, &owner);
+            let toggle = {
+                let (issues, host, owner) = (issues.clone(), host.clone(), owner.clone());
+                move |cx: &mut App| {
+                    issues.update(cx, |issues, cx| issues.toggle_org(&host, &owner, cx))
+                }
+            };
+            rows.push(org_row(
+                format!("issue-org-{host}/{owner}"),
+                &owner,
+                Some(&host),
+                list.len(),
+                folded,
+                0.0,
+                t,
+                toggle,
+            ));
+            if folded {
+                continue;
+            }
+            if this.ui.group_by_repo {
+                repo_rows(&mut rows, &list, GROUP_INDENT, issues, t, cx);
+            } else {
+                issue_rows(&mut rows, &list, GROUP_INDENT, issues, t, cx);
+            }
+        }
+    } else {
+        repo_rows(&mut rows, &shown, 0.0, issues, t, cx);
+    }
+    if rows.is_empty() {
+        rows.push(nothing(!this.ui.text.is_empty(), t));
+    }
+    v_flex()
+        .id("issue-tree")
+        .debug_selector(|| "issue-tree".into())
+        .w_full()
+        .children(rows)
+        .into_any_element()
+}
+
+/// Each repository of `list` under the pull request inbox's group header,
+/// `indent` in, in the order its newest issue appears, and under it, unless
+/// folded, its issues.
+fn repo_rows(
+    rows: &mut Vec<AnyElement>,
+    list: &[&Issue],
+    indent: f32,
+    issues: &Entity<Issues>,
+    t: &Theme,
+    cx: &App,
+) {
+    let this = issues.read(cx);
+    for (id, members) in &by_repo(list.iter().copied(), |issue| &issue.repo) {
         let repo = &members[0].repo;
         let folded = this.is_repo_folded(id);
         let toggle = {
@@ -391,27 +518,31 @@ fn tree(issues: &Entity<Issues>, t: &Theme, cx: &App) -> AnyElement {
                 .w_full()
                 .h(px(GROUP_ROW))
                 .flex_none()
+                .pl(px(indent))
                 .child(header)
                 .into_any_element(),
         );
-        if folded {
-            continue;
-        }
-        for issue in members {
-            let key = IssueKey::of(issue);
-            let on = focused.as_ref().is_some_and(|f| f.same(&key));
-            rows.push(row(issue, "tree", GROUP_INDENT, on, issues, t, cx));
+        if !folded {
+            issue_rows(rows, members, indent + GROUP_INDENT, issues, t, cx);
         }
     }
-    if rows.is_empty() {
-        rows.push(nothing(!this.ui.text.is_empty(), t));
+}
+
+/// A row for each of `list`, `indent` in.
+fn issue_rows(
+    rows: &mut Vec<AnyElement>,
+    list: &[&Issue],
+    indent: f32,
+    issues: &Entity<Issues>,
+    t: &Theme,
+    cx: &App,
+) {
+    let focused = issues.read(cx).focused().cloned();
+    for issue in list {
+        let key = IssueKey::of(issue);
+        let on = focused.as_ref().is_some_and(|f| f.same(&key));
+        rows.push(row(issue, "tree", indent, on, issues, t, cx));
     }
-    v_flex()
-        .id("issue-tree")
-        .debug_selector(|| "issue-tree".into())
-        .w_full()
-        .children(rows)
-        .into_any_element()
 }
 
 /// One issue's row in `place` (a section's index, or the tree), `indent`

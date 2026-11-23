@@ -21,8 +21,8 @@ use theme::Theme;
 
 use super::Repos;
 use crate::inbox::{
-    ClearFilter, FILTER_CONTEXT, FOLD_CONTEXT, GROUP_INDENT, GROUP_ROW, ToggleFold, forge_menu,
-    group_toggle as group_switch, header_row, matches_filter, repo_id,
+    ClearFilter, FILTER_CONTEXT, GROUP_INDENT, GROUP_ROW, ToggleFold, forge_menu,
+    group_toggle as group_switch, header_row, matches_filter, org_id, org_row, repo_id,
 };
 use crate::issues::Issues;
 use crate::model::SectionState;
@@ -184,11 +184,6 @@ impl Repos {
     }
 }
 
-/// An owner's key in the folds: `host/owner`, lowercased.
-fn org_id(host: &str, owner: &str) -> String {
-    format!("{host}/{owner}").to_lowercase()
-}
-
 /// Redraws the section and saves the layout with its new state.
 fn layout_changed(cx: &mut Context<Repos>) {
     cx.notify();
@@ -300,7 +295,22 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         orgs.sort_by_key(|(owner, _)| owner.to_lowercase());
         for (owner, list) in orgs {
             let folded = this.is_org_folded(host, owner);
-            rows.push(org_row(host, owner, list.len(), folded, &repos, t));
+            let toggle = {
+                let (repos, host, owner) = (repos.clone(), host.to_owned(), owner.to_owned());
+                move |cx: &mut App| {
+                    repos.update(cx, |repos, cx| repos.toggle_org(&host, &owner, cx))
+                }
+            };
+            rows.push(org_row(
+                format!("repos-org-{host}/{owner}"),
+                owner,
+                None,
+                list.len(),
+                folded,
+                GROUP_INDENT,
+                t,
+                toggle,
+            ));
             if folded {
                 continue;
             }
@@ -315,72 +325,6 @@ pub fn body(t: &Theme, cx: &mut App) -> AnyElement {
         .debug_selector(|| "repos-list".into())
         .w_full()
         .children(rows)
-        .into_any_element()
-}
-
-/// An owner's header in the grouped tree: its name and how many of its
-/// repositories are listed. A click folds or unfolds it.
-fn org_row(
-    host: &str,
-    owner: &str,
-    count: usize,
-    folded: bool,
-    repos: &Entity<Repos>,
-    t: &Theme,
-) -> AnyElement {
-    let c = &t.colors;
-    let hover = c.hover;
-    let selector = format!("repos-org-{host}/{owner}");
-    let toggle = {
-        let (repos, host, owner) = (repos.clone(), host.to_owned(), owner.to_owned());
-        move |cx: &mut App| repos.update(cx, |repos, cx| repos.toggle_org(&host, &owner, cx))
-    };
-    let on_key = toggle.clone();
-    h_flex()
-        .id(SharedString::from(selector.clone()))
-        .debug_selector(move || selector)
-        .w_full()
-        .h(px(GROUP_ROW))
-        .flex_none()
-        .pl(px(10.0 + GROUP_INDENT))
-        .pr(px(10.0))
-        .gap(px(6.0))
-        .items_center()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .focusable()
-        .key_context(FOLD_CONTEXT)
-        .on_click(move |_, _, cx| toggle(cx))
-        .on_action(move |_: &ToggleFold, _, cx| on_key(cx))
-        .child(
-            Icon::new(if folded {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            })
-            .size(px(13.0))
-            .text_color(c.text_muted),
-        )
-        .child(
-            Icon::new(IconName::Users)
-                .size(px(13.0))
-                .text_color(c.text_muted),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c.text_secondary)
-                .child(owner.to_owned()),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_color(c.text_muted)
-                .child(count.to_string()),
-        )
         .into_any_element()
 }
 

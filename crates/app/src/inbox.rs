@@ -2273,6 +2273,85 @@ pub(crate) struct RepoGroup<'a> {
     pub folded: bool,
 }
 
+/// An owner's key in a tree's folds: `host/owner`, lowercased.
+#[must_use]
+pub(crate) fn org_id(host: &str, owner: &str) -> String {
+    format!("{host}/{owner}").to_lowercase()
+}
+
+/// An owner's header in a tree, `indent` in: fold chevron, the owner, its
+/// `host` faint when given, and how many rows it holds. A click calls
+/// `toggle`, which folds or unfolds it.
+#[expect(clippy::too_many_arguments, reason = "one header's parts")]
+pub(crate) fn org_row(
+    selector: String,
+    owner: &str,
+    host: Option<&str>,
+    count: usize,
+    folded: bool,
+    indent: f32,
+    t: &Theme,
+    toggle: impl Fn(&mut App) + Clone + 'static,
+) -> AnyElement {
+    let c = &t.colors;
+    let hover = c.hover;
+    let on_key = toggle.clone();
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .w_full()
+        .h(px(GROUP_ROW))
+        .flex_none()
+        .pl(px(10.0 + indent))
+        .pr(px(10.0))
+        .gap(px(6.0))
+        .items_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focusable()
+        .key_context(FOLD_CONTEXT)
+        .on_click(move |_, _, cx| toggle(cx))
+        .on_action(move |_: &ToggleFold, _, cx| on_key(cx))
+        .child(
+            Icon::new(if folded {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .size(px(13.0))
+            .text_color(c.text_muted),
+        )
+        .child(
+            Icon::new(IconName::Users)
+                .size(px(13.0))
+                .text_color(c.text_muted),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c.text_secondary)
+                .child(owner.to_owned()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(c.text_faint)
+                .children(host.map(str::to_owned)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(c.text_muted)
+                .child(count.to_string()),
+        )
+        .into_any_element()
+}
+
 /// A repository group's header, filling its row: fold chevron, name,
 /// count, and a "..." button and right-click both opening `menu`. A click
 /// or the fold key calls `toggle`.
