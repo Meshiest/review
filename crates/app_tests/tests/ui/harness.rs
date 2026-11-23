@@ -847,10 +847,11 @@ clone = \"{}\"
 }
 
 /// A forge that answers CI reads from fixed runs, records re-runs,
-/// lifecycle writes and reviewer, assignee and label writes, serves a short
-/// log, lists [`FAKE_PEOPLE`] and [`fake_labels`], says every pull request
-/// can merge by merge commit or squash, and turns everything else down as
-/// unsupported.
+/// lifecycle writes (merges, stack merges and base changes too) and
+/// reviewer, assignee and label writes, serves a short log, lists
+/// [`FAKE_PEOPLE`] and [`fake_labels`], says every pull request can merge by
+/// merge commit or squash, finds stacks among its pull requests by their
+/// branches, and turns everything else down as unsupported.
 pub struct FakeForge {
     kind: forge::model::ForgeKind,
     host: String,
@@ -872,6 +873,10 @@ pub struct FakeForge {
     ci_states: Mutex<std::collections::HashMap<u64, forge::model::CiState>>,
     /// The pull requests each batched CI read asked about.
     ci_state_reads: Mutex<Vec<Vec<u64>>>,
+    /// Merges refused, by number, with the reason.
+    refusals: Mutex<std::collections::HashMap<u64, String>>,
+    /// Stacks are the forge's own, merged in one request as GitHub's are.
+    native_stacks: AtomicBool,
 }
 
 /// The accounts a [`FakeForge`] lists as collaborators. It refuses to ask
@@ -921,7 +926,64 @@ impl FakeForge {
             queries: Mutex::default(),
             ci_states: Mutex::default(),
             ci_state_reads: Mutex::default(),
+            refusals: Mutex::default(),
+            native_stacks: AtomicBool::new(false),
         })
+    }
+
+    /// From now on a merge of `number` is refused with `reason`.
+    pub fn refuse_merge(&self, number: u64, reason: &str) {
+        self.refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(number, reason.to_owned());
+    }
+
+    /// From now on stacks read as the forge's own, number 774, and the
+    /// forge merges one in a request ([`forge::Capabilities::stack_merge`]).
+    pub fn use_native_stacks(&self) {
+        self.native_stacks.store(true, Ordering::SeqCst);
+    }
+
+    /// The held pull request and the others, as reads find them.
+    fn all_pull_requests(&self) -> Vec<forge::model::PullRequest> {
+        let held = self
+            .pull_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let others = self
+            .others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        held.into_iter().chain(others).collect()
+    }
+
+    /// Pull request `number` after `edit`, wherever it is held.
+    fn edit_number(
+        &self,
+        number: forge::model::PrNumber,
+        edit: impl FnOnce(&mut forge::model::PullRequest),
+    ) -> forge::Result<forge::model::PullRequest> {
+        let mut held = self
+            .pull_request
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(pr) = held.as_mut().filter(|pr| pr.number == number) {
+            edit(pr);
+            return Ok(pr.clone());
+        }
+        drop(held);
+        let mut others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        let pr = others
+            .iter_mut()
+            .find(|pr| pr.number == number)
+            .ok_or_else(|| forge::Error::NotFound {
+                request: format!("pull request {number}"),
+            })?;
+        edit(pr);
+        Ok(pr.clone())
     }
 
     /// From now on a batched CI read answers `state` for `number`.
@@ -1045,7 +1107,10 @@ impl forge::Forge for FakeForge {
     }
 
     fn capabilities(&self) -> forge::Capabilities {
-        forge::Capabilities::baseline(self.kind)
+        forge::Capabilities {
+            stack_merge: self.native_stacks.load(Ordering::SeqCst),
+            ..forge::Capabilities::baseline(self.kind)
+        }
     }
 
     async fn whoami(&self) -> forge::Result<forge::model::User> {
@@ -1064,18 +1129,8 @@ impl forge::Forge for FakeForge {
         _: &forge::model::RepoRef,
         number: forge::model::PrNumber,
     ) -> forge::Result<forge::model::PullRequest> {
-        let held = self
-            .pull_request
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let others = self
-            .others
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        held.into_iter()
-            .chain(others)
+        self.all_pull_requests()
+            .into_iter()
             .find(|pr| pr.number == number)
             .ok_or_else(|| forge::Error::NotFound {
                 request: format!("pull request {number}"),
@@ -1184,9 +1239,21 @@ impl forge::Forge for FakeForge {
     async fn stack(
         &self,
         _: &forge::model::RepoRef,
-        _: forge::model::PrNumber,
+        number: forge::model::PrNumber,
     ) -> forge::Result<forge::model::Stack> {
-        self.unsupported("stacks")
+        let all = self.all_pull_requests();
+        let target =
+            all.iter()
+                .find(|pr| pr.number == number)
+                .ok_or_else(|| forge::Error::NotFound {
+                    request: format!("pull request {number}"),
+                })?;
+        let mut stack = forge::stack_by_base_branch(target, &all);
+        if self.native_stacks.load(Ordering::SeqCst) {
+            stack.source = forge::model::StackSource::Native;
+            stack.number = Some(774);
+        }
+        Ok(stack)
     }
 
     async fn snapshot(
@@ -1295,7 +1362,57 @@ impl forge::Forge for FakeForge {
             options.delete_branch,
             options.sha.as_str()
         ));
-        self.answer(forge::model::PrState::Merged)
+        let refused = self
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&number.0)
+            .cloned();
+        if let Some(reason) = refused {
+            return Err(forge::Error::Status {
+                request: format!("merge {number}"),
+                status: 405,
+                message: reason,
+            });
+        }
+        self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)
+    }
+
+    async fn merge_stack(
+        &self,
+        _: &forge::model::RepoRef,
+        number: forge::model::PrNumber,
+        options: &forge::model::MergeOptions,
+    ) -> forge::Result<forge::model::StackMerge> {
+        self.record(format!(
+            "merge-stack {number} {:?} at {}",
+            options.method,
+            options.sha.as_str()
+        ));
+        let all = self.all_pull_requests();
+        let Some(target) = all.iter().find(|pr| pr.number == number) else {
+            return Err(forge::Error::NotFound {
+                request: format!("pull request {number}"),
+            });
+        };
+        let stack = forge::stack_by_base_branch(target, &all);
+        let upto = stack.position_of(number).unwrap_or_default();
+        for link in &stack.links[..=upto] {
+            self.edit_number(link.number, |pr| {
+                pr.state = forge::model::PrState::Merged;
+            })?;
+        }
+        Ok(forge::model::StackMerge::Merged)
+    }
+
+    async fn set_base(
+        &self,
+        _: &forge::model::RepoRef,
+        number: forge::model::PrNumber,
+        base: &str,
+    ) -> forge::Result<forge::model::PullRequest> {
+        self.record(format!("base {number} {base}"));
+        self.edit_number(number, |pr| base.clone_into(&mut pr.base.name))
     }
 
     async fn close(

@@ -1,0 +1,364 @@
+//! A stacked pull request's Conversation: the stack chip in the header and
+//! the stack it opens, and merging the stack from the merge box, on
+//! fixtures and on a fake forge (bottom up with retargets, a refusal
+//! midway, and a native stack in one request).
+
+use std::sync::Arc;
+
+use app::fixtures::Fixtures;
+use app::lifecycle::Load;
+use app::model::PrKey;
+use app::panels::PanelKind;
+use app::session::OpenMode;
+use app::stack_merge::StepState;
+use forge::model::{ForgeKind, PrNumber, PrState};
+use gpui::{SharedString, TestAppContext};
+
+use crate::harness::{
+    FakeForge, Options, Scratch, ShellWindow, fake_services, flat, go_live, open_shell,
+};
+
+/// The fixture stack, bottom first: #38 on main, then #39, #40 and #41.
+const STACK: [u64; 4] = [38, 39, 40, 41];
+
+fn shown(shell: &mut ShellWindow, number: u64, kind: PanelKind) -> bool {
+    shell
+        .panel_of(number, kind)
+        .is_some_and(|id| shell.is_shown(id))
+}
+
+fn state(shell: &mut ShellWindow, key: &PrKey) -> PrState {
+    let session = shell.session();
+    let key = key.clone();
+    shell.update(move |_, cx| session.read(cx).pr(&key).expect("open").pr.state)
+}
+
+/// Scrolls the conversation until the element with `selector` is inside it.
+fn reveal(shell: &mut ShellWindow, selector: &'static str) {
+    for _ in 0..80 {
+        let body = shell.bounds_of("conversation-body");
+        let element = shell.bounds_of(selector);
+        if element.top() >= body.top() && element.bottom() <= body.bottom() {
+            return;
+        }
+        let dy = if element.top() < body.top() {
+            -200.0
+        } else {
+            200.0
+        };
+        shell.scroll_at(body.center(), dy);
+    }
+    panic!("{selector} never came into view");
+}
+
+#[gpui::test]
+fn the_stack_chip_lists_the_stack_and_opens_an_entry(cx: &mut TestAppContext) {
+    let mut shell = open_shell(
+        cx,
+        Options {
+            theme: flat(),
+            ..Options::default()
+        },
+    );
+    shell.show(40, PanelKind::Conversation, OpenMode::Permanent);
+    assert!(shell.drawn("stack-chip"), "#40 is third of four");
+    assert!(!shell.drawn("stack-popover"));
+
+    shell.click("stack-chip");
+    assert!(shell.drawn("stack-popover"));
+    let tops: Vec<f32> = STACK
+        .iter()
+        .rev()
+        .map(|n| {
+            f32::from(
+                shell
+                    .bounds_of(String::leak(format!("stack-entry-{n}")))
+                    .top(),
+            )
+        })
+        .collect();
+    assert!(
+        tops.windows(2).all(|pair| pair[0] < pair[1]),
+        "top first: {tops:?}"
+    );
+    let base = shell.bounds_of("stack-base");
+    assert!(
+        f32::from(base.top()) > tops[tops.len() - 1],
+        "the trunk last"
+    );
+
+    shell.click("stack-chip");
+    assert!(!shell.drawn("stack-popover"), "a second click closes it");
+    shell.click("stack-chip");
+    shell.click("stack-entry-39");
+    assert!(!shell.drawn("stack-popover"), "a pick closes it");
+    assert!(
+        shown(&mut shell, 39, PanelKind::Conversation),
+        "#39 opens as from its inbox row"
+    );
+    assert!(shell.drawn("stack-chip"), "#39 has the chip too");
+}
+
+#[gpui::test]
+fn a_pull_request_not_in_a_stack_has_no_chip(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    shell.show(42, PanelKind::Conversation, OpenMode::Permanent);
+    assert!(shell.drawn("pr-meta"));
+    assert!(!shell.drawn("stack-chip"));
+}
+
+/// The fixture stack on a [`FakeForge`], #40's Conversation shown once the
+/// forge's merge settings and its stack are in.
+fn live_stack(
+    cx: &mut TestAppContext,
+    scratch: &Scratch,
+    native: bool,
+) -> (ShellWindow, Arc<FakeForge>, PrKey) {
+    let fixtures = Fixtures::load();
+    let records: Vec<forge::model::PullRequest> = STACK
+        .iter()
+        .map(|&n| {
+            let key = fixtures
+                .inbox
+                .prs
+                .iter()
+                .find(|pr| pr.key.number == PrNumber(n))
+                .map(|pr| pr.key.clone())
+                .expect("a stack fixture");
+            let mut pr = fixtures.forge_pr(&key).expect("its forge record");
+            pr.state = PrState::Open;
+            pr
+        })
+        .collect();
+    let key = PrKey::new(records[2].repo.clone(), records[2].number);
+    let fake = FakeForge::with_pull_request(
+        ForgeKind::Forgejo,
+        &key.repo.host,
+        Vec::new(),
+        Some(records[2].clone()),
+    );
+    for (ix, pr) in records.iter().enumerate() {
+        if ix != 2 {
+            fake.add_pull_request(pr.clone());
+        }
+    }
+    if native {
+        fake.use_native_stacks();
+    }
+    let services = fake_services(
+        scratch,
+        vec![fake.clone() as Arc<dyn forge::Forge>],
+        std::slice::from_ref(&key.repo),
+    );
+    // What the live app probes at sign-in.
+    services.set_capabilities(&key.repo.host, forge::Forge::capabilities(fake.as_ref()));
+    let mut shell = open_shell(
+        cx,
+        Options {
+            theme: flat(),
+            ..Options::default()
+        },
+    );
+    go_live(&mut shell, services, records, ForgeKind::Forgejo);
+    let session = shell.session();
+    shell.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.show(&key, PanelKind::Conversation, OpenMode::Permanent, cx);
+        });
+    });
+    let ready = key.clone();
+    shell.settle_until("the merge settings and the stack", |cx| {
+        session.read(cx).pr(&ready).is_some_and(|open| {
+            matches!(open.lifecycle.mergeability, Load::Ready(_))
+                && open.lifecycle.settings.ready().is_some()
+                && open.stack.members.len() == STACK.len()
+                && open.stack.native == native
+        })
+    });
+    (shell, fake, key)
+}
+
+/// Clicks the stack's merge and confirms it, then waits for it to end.
+fn merge_stack(shell: &mut ShellWindow, key: &PrKey) {
+    reveal(shell, "merge-box-stack");
+    shell.click_element(SharedString::from("merge-box-merge-stack"));
+    assert!(shell.drawn("merge-box-confirm-card"), "it asks first");
+    shell.click_element(SharedString::from("merge-box-confirm"));
+    let session = shell.session();
+    let key = key.clone();
+    shell.settle_until("the stack merge to end", |cx| {
+        session.read(cx).pr(&key).is_some_and(|open| {
+            open.lifecycle.busy.is_none()
+                && open
+                    .lifecycle
+                    .stack
+                    .as_ref()
+                    .is_some_and(|progress| !progress.running())
+        })
+    });
+}
+
+fn steps(shell: &mut ShellWindow, key: &PrKey) -> Vec<(u64, StepState)> {
+    let session = shell.session();
+    let key = key.clone();
+    shell.update(move |_, cx| {
+        session
+            .read(cx)
+            .pr(&key)
+            .and_then(|open| open.lifecycle.stack.clone())
+            .map(|progress| {
+                progress
+                    .steps
+                    .into_iter()
+                    .map(|step| (step.number.0, step.state))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn notice(shell: &mut ShellWindow, key: &PrKey) -> String {
+    let session = shell.session();
+    let key = key.clone();
+    shell.update(move |_, cx| {
+        session
+            .read(cx)
+            .pr(&key)
+            .and_then(|open| open.lifecycle.notice.as_ref())
+            .map(|notice| notice.text.to_string())
+            .unwrap_or_default()
+    })
+}
+
+#[gpui::test]
+fn the_stack_merges_from_the_bottom_up_retargeting_each_next_one(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-merge");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    reveal(&mut shell, "merge-box-stack");
+    let session = shell.session();
+    let label = shell.update(|_, cx| {
+        let open = session.read(cx).open_pr().expect("open");
+        open.lifecycle.chosen_method()
+    });
+    assert_eq!(label, Some(forge::model::MergeMethod::Squash));
+    assert!(
+        shell
+            .element(SharedString::from("merge-box-merge"))
+            .is_some(),
+        "the plain merge stays"
+    );
+    merge_stack(&mut shell, &key);
+
+    let head = |n: u64| {
+        Fixtures::load()
+            .inbox
+            .prs
+            .iter()
+            .find(|pr| pr.key.number == PrNumber(n))
+            .map(|pr| pr.sha.to_string())
+            .expect("a stack fixture")
+    };
+    assert_eq!(
+        fake.retries(),
+        [
+            format!("merge 38 Squash delete=false at {}", head(38)),
+            "base 39 main".to_owned(),
+            format!("merge 39 Squash delete=false at {}", head(39)),
+            "base 40 main".to_owned(),
+            format!("merge 40 Squash delete=false at {}", head(40)),
+        ],
+        "bottom first, each retargeted onto main before it merges"
+    );
+    assert_eq!(state(&mut shell, &key), PrState::Merged);
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::Merged),
+            (39, StepState::Merged),
+            (40, StepState::Merged),
+        ]
+    );
+    assert_eq!(notice(&mut shell, &key), "Merged the stack of 3 into main");
+    assert!(shell.drawn("merge-box-stack-progress"));
+    let rows = shell.update(|_, cx| {
+        let inbox = session.read(cx).inbox.clone();
+        STACK.map(|n| {
+            inbox
+                .prs
+                .iter()
+                .find(|pr| pr.key.number == PrNumber(n))
+                .map(|pr| pr.state)
+        })
+    });
+    assert_eq!(
+        rows,
+        [
+            Some(PrState::Merged),
+            Some(PrState::Merged),
+            Some(PrState::Merged),
+            Some(PrState::Open),
+        ],
+        "the inbox rows show it; #41 above stays open"
+    );
+}
+
+#[gpui::test]
+fn a_refused_merge_midway_stops_the_stack_and_names_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-refused");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    fake.refuse_merge(39, "Required status check \"ci\" is failing");
+    merge_stack(&mut shell, &key);
+
+    let sent = fake.retries();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent[0].starts_with("merge 38 "), "{sent:?}");
+    assert_eq!(sent[1], "base 39 main");
+    assert!(sent[2].starts_with("merge 39 "), "{sent:?}");
+    assert!(
+        !sent.iter().any(|line| line.contains(" 40 ")),
+        "nothing is sent for #40 after the refusal: {sent:?}"
+    );
+    let steps = steps(&mut shell, &key);
+    assert_eq!(steps[0], (38, StepState::Merged));
+    assert!(
+        matches!(&steps[1], (39, StepState::Failed(why)) if why.contains("is failing")),
+        "{steps:?}"
+    );
+    assert_eq!(steps[2], (40, StepState::NotMerged));
+    let notice = notice(&mut shell, &key);
+    assert!(
+        notice.starts_with("Stack merge stopped at #39: ") && notice.ends_with("; #38 merged"),
+        "{notice}"
+    );
+    assert_eq!(state(&mut shell, &key), PrState::Open);
+    reveal(&mut shell, "merge-box-notice");
+    assert!(shell.drawn("stack-step-39"));
+}
+
+#[gpui::test]
+fn a_native_stack_merges_in_one_request(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-native");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, true);
+    merge_stack(&mut shell, &key);
+
+    let sent = fake.retries();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("merge-stack 40 Squash at "), "{sent:?}");
+    assert_eq!(state(&mut shell, &key), PrState::Merged);
+    assert!(
+        steps(&mut shell, &key)
+            .iter()
+            .all(|(_, state)| *state == StepState::Merged)
+    );
+
+    shell.click("stack-chip");
+    assert!(shell.drawn("stack-popover"));
+    let title = shell.update(|_, cx| {
+        let session = app::session::Session::global(cx);
+        session
+            .read(cx)
+            .open_pr()
+            .and_then(|open| open.stack.number)
+    });
+    assert_eq!(title, Some(774), "the popover names the forge's stack");
+}

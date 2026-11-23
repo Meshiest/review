@@ -24,12 +24,13 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use theme::Theme;
 
 use crate::lifecycle::{Action, Load, blocker_label, method_label, supported};
-use crate::model::PrKey;
+use crate::model::{PrKey, PrNumber};
 use crate::palette::Item;
 use crate::panels::PanelKind;
 use crate::references;
 use crate::session::{OpenMode, OpenPr, Session};
 use crate::sink::Verdict;
+use crate::stack_merge::StackProgress;
 use crate::terminals::{Purpose, Terminals, Where};
 use crate::threads::thread_menu::entry_item;
 use crate::ui::{self, Button, ButtonKind, TextExt as _};
@@ -112,11 +113,12 @@ fn state_style(t: &Theme, state: PrState) -> (&'static str, gpui::Hsla) {
     }
 }
 
-/// `host  owner/repo  #n  head -> base  author`, the state chip and the
-/// viewer's review, above the title.
+/// `host  owner/repo  #n  head -> base  author`, the state chip (and the
+/// stack chip after it) and the viewer's review, above the title.
 pub fn meta_row(
     open: &OpenPr,
     account: Option<&User>,
+    stack: Option<AnyElement>,
     commits: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
@@ -159,6 +161,7 @@ pub fn meta_row(
         .small(&t)
         .text_color(c.text_muted)
         .child(ui::chip(cx, state, color))
+        .children(stack)
         .child(div().child(key.repo.host.clone()))
         .child(sep())
         .child(ui::web_link(
@@ -531,6 +534,40 @@ pub(crate) struct Facts {
     pub confirm: Option<Action>,
     pub busy: Option<Action>,
     pub notice: Option<(SharedString, bool)>,
+    /// The stack up to this pull request, when it has pull requests below.
+    pub stack: Option<StackFacts>,
+    /// How the last stack merge went.
+    pub stack_progress: Option<StackProgress>,
+}
+
+/// The part of a stack a stack merge takes: the pull requests from the
+/// bottom up to the one open, and the branch they merge into.
+#[derive(Clone, Debug)]
+pub(crate) struct StackFacts {
+    pub numbers: Vec<PrNumber>,
+    pub base: SharedString,
+    pub native: bool,
+}
+
+impl StackFacts {
+    fn read(open: &OpenPr) -> Option<Self> {
+        let stack = &open.stack;
+        let at = stack.position(&open.key).filter(|&at| at > 0)?;
+        Some(Self {
+            numbers: stack.members[..=at]
+                .iter()
+                .map(|member| member.key.number)
+                .collect(),
+            base: stack.base.clone(),
+            native: stack.native,
+        })
+    }
+
+    /// How many pull requests below this one merge with it.
+    #[must_use]
+    pub fn below(&self) -> usize {
+        self.numbers.len() - 1
+    }
 }
 
 impl Facts {
@@ -581,6 +618,8 @@ impl Facts {
                 .notice
                 .as_ref()
                 .map(|notice| (notice.text.clone(), notice.error)),
+            stack: StackFacts::read(open),
+            stack_progress: life.stack.clone(),
             caps,
             key: key.clone(),
         })
@@ -641,6 +680,30 @@ impl Facts {
         self.merge_action()
             .is_none()
             .then(|| "The merge method or the head is not known yet".to_owned())
+    }
+
+    /// The stack merge the stack button asks for: the chosen method, from
+    /// the bottom up to this pull request at the head on screen. A forge
+    /// that merges a native stack in one request deletes branches by its
+    /// own setting, so none is asked for then.
+    pub(crate) fn stack_merge_action(&self) -> Option<Action> {
+        let stack = self.stack.as_ref()?;
+        let one_request = stack.native && self.caps.stack_merge;
+        Some(Action::MergeStack {
+            method: self.method?,
+            delete_branch: self.delete_branch && self.head_in_base && !one_request,
+            head: self.head.clone()?,
+            numbers: stack.numbers.clone(),
+            base: stack.base.clone(),
+            native: stack.native,
+        })
+    }
+
+    /// Why the stack button cannot be pressed now; `None` when it can.
+    pub(crate) fn stack_merge_disabled(&self) -> Option<String> {
+        self.stack_merge_action()
+            .and_then(|action| self.unsupported(&action))
+            .or_else(|| self.merge_disabled())
     }
 
     /// The draft, close and reopen actions its state allows.
@@ -1641,6 +1704,7 @@ pub(crate) fn action_id(action: &Action) -> &'static str {
         Action::Merge { .. } => "merge",
         Action::AutoMerge { .. } => "auto-merge",
         Action::CancelAutoMerge => "cancel-auto-merge",
+        Action::MergeStack { .. } => "merge-stack",
         Action::Close => "close",
         Action::Reopen => "reopen",
         Action::SetDraft(true) => "draft",

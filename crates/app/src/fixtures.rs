@@ -850,6 +850,8 @@ impl Fixtures {
         }
         Stack {
             base: prs[stack[0]].base.clone(),
+            native: false,
+            number: None,
             members: stack
                 .into_iter()
                 .map(|ix| StackMember {
@@ -858,6 +860,7 @@ impl Fixtures {
                     author: prs[ix].author.clone(),
                     author_avatar: prs[ix].author_avatar.clone(),
                     ci: prs[ix].ci,
+                    state: prs[ix].state,
                     head: prs[ix].head.clone(),
                     base: prs[ix].base.clone(),
                 })

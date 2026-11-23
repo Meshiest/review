@@ -52,6 +52,8 @@ pub mod side_column;
 pub mod sidebar;
 pub mod sidebar_panels;
 pub mod sink;
+pub mod stack_chip;
+pub mod stack_merge;
 pub mod startup;
 pub mod subscriptions;
 pub mod suggestions;

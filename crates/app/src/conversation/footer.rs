@@ -1,7 +1,9 @@
 //! The end of the Conversation, as GitHub ends it: after the timeline, the
 //! merge box (the pipelines card, see [`super::pipelines`]; whether it can
-//! merge, or what blocks it; Merge with its method), then the comment
-//! box with "Close pull request" on the left and "Comment" on the right.
+//! merge, or what blocks it; Merge with its method; for a pull request with
+//! others below it in a stack, merging them all with it and how that goes),
+//! then the comment box with "Close pull request" on the left and "Comment"
+//! on the right.
 //! Both scroll with the timeline. The writes go through the same session
 //! and composer paths as the header's buttons.
 
@@ -20,10 +22,11 @@ use theme::Theme;
 use super::ConversationPanel;
 use super::pipelines::{LogTails, Pipelines};
 use crate::composer::{Composer, Leading};
-use crate::lifecycle::{Action, Load, blocker_label, method_label};
+use crate::lifecycle::{Action, Load, blocker_label, method_label, stack_label};
 use crate::model::PrKey;
 use crate::pr_header::{Facts, method_id};
 use crate::session::{OpenPr, Session};
+use crate::stack_merge::StepState;
 use crate::ui::spinner::SpinnerSlots;
 use crate::ui::{self, Button, ButtonKind, CI_HEADER, TextExt as _};
 
@@ -32,6 +35,8 @@ use crate::ui::{self, Button, ButtonKind, CI_HEADER, TextExt as _};
 pub(super) struct FooterState {
     /// The merge methods under the Merge button.
     pub methods_open: bool,
+    /// The merge methods under the stack's merge button.
+    pub stack_methods_open: bool,
     /// The action the footer asked for: its confirmation shows here, not
     /// in the header.
     pub asked: Option<Action>,
@@ -42,6 +47,7 @@ impl ConversationPanel {
     fn ask(&mut self, key: &PrKey, action: Action, cx: &mut gpui::Context<Self>) {
         self.footer.asked = Some(action.clone());
         self.footer.methods_open = false;
+        self.footer.stack_methods_open = false;
         self.session.update(cx, |session, cx| {
             session.focus(key, cx);
             session.request_action(key, action, cx);
@@ -109,6 +115,12 @@ impl Footer<'_> {
             .child(self.mergeability(t));
         if let Some(merge) = self.merge_row(t, cx) {
             card = card.child(ui::divider(cx)).child(merge);
+        }
+        if let Some(stack) = self.stack_row(t, cx) {
+            card = card.child(ui::divider(cx)).child(stack);
+        }
+        if let Some(progress) = self.stack_progress(t) {
+            card = card.child(progress);
         }
         let notice = self
             .facts
@@ -269,8 +281,8 @@ impl Footer<'_> {
             )
             .debug_selector(|| "merge-box-method".into())
         });
-        let methods =
-            (self.state.methods_open && facts.allowed.len() > 1).then(|| self.methods(facts, t));
+        let methods = (self.state.methods_open && facts.allowed.len() > 1)
+            .then(|| self.methods(facts, Methods::Merge, t));
         let why = disabled
             .filter(|_| facts.busy.is_none())
             .map(|why| div().text_color(c.text_muted).child(why));
@@ -293,12 +305,189 @@ impl Footer<'_> {
         )
     }
 
-    fn methods(&self, facts: &Facts, t: &Theme) -> AnyElement {
+    /// Merge as a stack, when the pull request has others below it in its
+    /// stack and the forge can: what it does, and the stack's merge with the
+    /// same method choices as Merge.
+    fn stack_row(&self, t: &Theme, cx: &App) -> Option<AnyElement> {
+        let facts = self.facts?;
+        let stack = facts.stack.as_ref()?;
+        if !facts.caps.merge || !facts.state.is_open() {
+            return None;
+        }
+        if let Some(action) = facts.stack_merge_action()
+            && facts.unsupported(&action).is_some()
+        {
+            return None;
+        }
+        let c = &t.colors;
+        let disabled = facts.stack_merge_disabled();
+        let able = disabled.is_none();
+        let count = stack.numbers.len();
+        let label = match (&facts.busy, facts.method) {
+            (Some(Action::MergeStack { .. }), _) => "Merging stack...".to_owned(),
+            (_, Some(method)) => stack_label(method, count),
+            (_, None) => format!("Merge stack ({count})"),
+        };
+        let merge = {
+            let (panel, key, action) = (
+                self.panel.clone(),
+                facts.key.clone(),
+                facts.stack_merge_action(),
+            );
+            Button::new("merge-box-merge-stack", label, ButtonKind::Primary)
+                .disabled(disabled.is_some())
+                .on_click(move |_, _, cx| {
+                    let Some(action) = action.clone() else {
+                        return;
+                    };
+                    panel
+                        .update(cx, |panel, cx| panel.ask(&key, action, cx))
+                        .ok();
+                })
+        };
+        let choose = (facts.allowed.len() > 1).then(|| {
+            let panel = self.panel.clone();
+            ui::icon_button(
+                cx,
+                "merge-box-stack-method",
+                IconName::ChevronDown,
+                move |_, _, cx| {
+                    edit(&panel, cx, |state| {
+                        state.stack_methods_open = !state.stack_methods_open;
+                    });
+                },
+            )
+            .debug_selector(|| "merge-box-stack-method".into())
+        });
+        let methods = (self.state.stack_methods_open && facts.allowed.len() > 1)
+            .then(|| self.methods(facts, Methods::Stack, t));
+        let below = stack.below();
+        let note = if below == 1 {
+            "Merging this pull request will also merge the pull request below it".to_owned()
+        } else {
+            format!("Merging this pull request will also merge the {below} pull requests below it")
+        };
+        let headline = if able {
+            "Able to merge as a stack"
+        } else {
+            "Merge as a stack"
+        };
+        let why = disabled
+            .filter(|_| facts.busy.is_none())
+            .map(|why| div().text_color(c.text_muted).child(why));
+        Some(
+            v_flex()
+                .debug_selector(|| "merge-box-stack".into())
+                .px(px(12.0))
+                .py(px(10.0))
+                .gap(px(8.0))
+                .child(
+                    h_flex()
+                        .gap(px(10.0))
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::Layers)
+                                .size(px(CI_HEADER))
+                                .text_color(if able { c.ok } else { c.text_muted })
+                                .flex_none(),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c.text)
+                                        .child(headline),
+                                )
+                                .child(div().text_color(c.text_muted).child(note)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(merge)
+                        .children(choose)
+                        .child(div().flex_1()),
+                )
+                .children(why)
+                .children(methods)
+                .into_any_element(),
+        )
+    }
+
+    /// The last stack merge, a line per pull request from the bottom: where
+    /// it is, merged, or why it stopped.
+    fn stack_progress(&self, t: &Theme) -> Option<AnyElement> {
+        let facts = self.facts?;
+        let progress = facts.stack_progress.as_ref()?;
+        let c = &t.colors;
+        let sigil = facts.forge.sigil();
+        let rows = progress.steps.iter().map(|step| {
+            let (icon, color) = match &step.state {
+                StepState::Waiting => (IconName::Circle, c.text_faint),
+                StepState::Retargeting | StepState::Merging | StepState::Queued => {
+                    (IconName::CircleDashed, c.warn)
+                }
+                StepState::Merged => (IconName::CircleCheck, c.accent_fg),
+                StepState::Failed(_) => (IconName::CircleX, c.danger),
+                StepState::NotMerged => (IconName::CircleMinus, c.text_muted),
+            };
+            let number = step.number;
+            h_flex()
+                .debug_selector(move || format!("stack-step-{number}"))
+                .gap(px(8.0))
+                .items_center()
+                .min_w_0()
+                .child(Icon::new(icon).size(px(12.0)).text_color(color).flex_none())
+                .child(
+                    div()
+                        .mono(t)
+                        .flex_none()
+                        .text_color(c.text_secondary)
+                        .child(format!("{sigil}{number}")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(c.text)
+                        .child(step.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(320.0))
+                        .truncate()
+                        .text_color(if matches!(step.state, StepState::Failed(_)) {
+                            c.danger
+                        } else {
+                            c.text_muted
+                        })
+                        .child(step.state.label()),
+                )
+        });
+        Some(
+            v_flex()
+                .debug_selector(|| "merge-box-stack-progress".into())
+                .px(px(12.0))
+                .pb(px(10.0))
+                .gap(px(4.0))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    fn methods(&self, facts: &Facts, which: Methods, t: &Theme) -> AnyElement {
         let c = &t.colors;
         let hover = c.hover;
+        let prefix = which.prefix();
         let rows = facts.allowed.iter().map(|&method| {
             let chosen = facts.method == Some(method);
-            let id = format!("merge-box-method-{}", method_id(method));
+            let id = format!("{prefix}-method-{}", method_id(method));
             let selector = id.clone();
             let (session, panel, key) =
                 (self.session.clone(), self.panel.clone(), facts.key.clone());
@@ -315,7 +504,10 @@ impl Footer<'_> {
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, _, cx| {
                     session.update(cx, |session, cx| session.set_merge_method(&key, method, cx));
-                    edit(&panel, cx, |state| state.methods_open = false);
+                    edit(&panel, cx, |state| {
+                        state.methods_open = false;
+                        state.stack_methods_open = false;
+                    });
                 })
                 .child(
                     Icon::new(if chosen {
@@ -329,7 +521,7 @@ impl Footer<'_> {
                 .child(div().text_color(c.text).child(method_label(method)))
         });
         v_flex()
-            .debug_selector(|| "merge-box-methods".into())
+            .debug_selector(move || format!("{prefix}-methods"))
             .w(px(260.0))
             .p(px(4.0))
             .rounded(t.radius.md)
@@ -439,6 +631,23 @@ pub(super) fn close_button(
                 .ok();
         }),
     })
+}
+
+/// Which merge button a method list hangs under.
+#[derive(Clone, Copy)]
+enum Methods {
+    Merge,
+    Stack,
+}
+
+impl Methods {
+    /// The start of the list's and its rows' selectors.
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Merge => "merge-box",
+            Self::Stack => "merge-box-stack",
+        }
+    }
 }
 
 fn joined(parts: &[&SharedString]) -> String {

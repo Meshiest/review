@@ -112,6 +112,8 @@ pub struct ConversationPanel {
     laid_out: bool,
     /// The pull request whose commit list is open under the header.
     commits_open: Option<PrKey>,
+    /// The pull request whose stack list is open under its stack chip.
+    stack_open: Option<PrKey>,
     /// Scroll the comment box into view on the next frames: a draft on the
     /// pull request was picked in the drafts menu.
     reveal_box: Rc<Cell<bool>>,
@@ -199,6 +201,7 @@ impl ConversationPanel {
                 nav,
                 laid_out: false,
                 commits_open: None,
+                stack_open: None,
                 reveal_box: Rc::default(),
                 find: find::ConversationFind::default(),
             }
@@ -266,6 +269,13 @@ impl ConversationPanel {
             writing.open(DraftAnchor::Conversation, None, cx);
         });
         self.reveal_box.set(true);
+        cx.notify();
+    }
+
+    /// Opens (`true`) or closes the stack list under the header's stack
+    /// chip.
+    pub fn show_stack(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.stack_open = if shown { self.binding.key(cx) } else { None };
         cx.notify();
     }
 
@@ -931,7 +941,17 @@ impl Render for ConversationPanel {
             .as_ref()
             .filter(|_| commits_open)
             .map(|list| commits::list(&self.session, &key, list, open.shown_commit(), cx));
-        let meta = pr_header::meta_row(open, session.account(&key.repo.host), chip, cx);
+        let stack_shown = self.stack_open.as_ref() == Some(&key);
+        let me = cx.weak_entity();
+        let stack = crate::stack_chip::chip(
+            open,
+            stack_shown,
+            move |shown, cx| {
+                me.update(cx, |this, cx| this.show_stack(shown, cx)).ok();
+            },
+            cx,
+        );
+        let meta = pr_header::meta_row(open, session.account(&key.repo.host), stack, chip, cx);
         let preview = session.is_preview(&key);
         let refs = crate::references::context_for(session, &key);
         self.sync_writing(&key, cx);

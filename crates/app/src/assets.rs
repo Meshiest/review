@@ -1,6 +1,6 @@
 //! The app's asset source: gpui-kit's default icons plus the few extra Lucide
-//! icons the CI states, watching, the stack, review threads and the key list
-//! need.
+//! icons the CI states, watching, the stack (its chip, its members' states),
+//! review threads and the key list need.
 
 use std::borrow::Cow;
 
@@ -23,7 +23,12 @@ icon_assets!(
         MessageSquareDot,
         SquareTerminal,
         Monitor,
-        Server
+        Server,
+        Layers,
+        GitPullRequest,
+        GitPullRequestDraft,
+        GitPullRequestClosed,
+        GitMerge
     ]
 );
 
