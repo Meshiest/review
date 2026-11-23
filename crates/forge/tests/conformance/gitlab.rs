@@ -330,6 +330,10 @@ async fn stacks_use_the_native_field_then_the_base_branch_rule() {
             ],
             "each one's head, which a stack merge pins"
         );
+        assert!(
+            stack.links.iter().all(|l| l.conflicts == Some(false)),
+            "none conflicts with its base: {stack:?}"
+        );
         assert_eq!(
             stack.position_of(PrNumber(number)),
             Some(number as usize - 1)
@@ -345,6 +349,7 @@ async fn stacks_use_the_native_field_then_the_base_branch_rule() {
         Some("b4c0f065a76a078b65e2203939f82c430b7f4888"),
         "a derived link has the pull request's head"
     );
+    assert_eq!(alone.links[0].conflicts, Some(false), "and its conflicts");
     finish(replay);
 }
 

@@ -255,6 +255,10 @@ async fn the_stack_follows_base_branches() {
             .is_some_and(|sha| sha.as_str().len() == 40)),
         "each one's head, which a stack merge pins: {stack:?}"
     );
+    assert!(
+        stack.links.iter().all(|l| l.conflicts == Some(false)),
+        "none conflicts with its base: {stack:?}"
+    );
 
     let (alone, numbers) = numbers_of(4).await;
     assert_eq!(numbers, [4]);
@@ -748,7 +752,8 @@ async fn a_native_stack_wins_over_the_base_branch_rule() {
                 "position": 2,
                 "pullRequest": {"number": 11, "title": "B", "state": "OPEN", "isDraft": true,
                                 "headRefName": "feat-b", "headRefOid": "b".repeat(40),
-                                "baseRefName": "feat-a"},
+                                "baseRefName": "feat-a", "mergeable": "CONFLICTING",
+                                "mergeStateStatus": "DIRTY"},
             })], Some("e1"))});
             on_pr(node)
         }
@@ -779,5 +784,11 @@ async fn a_native_stack_wins_over_the_base_branch_rule() {
         heads,
         [None, Some("b".repeat(40))],
         "an entry without its head (an older answer) reads as unknown"
+    );
+    let conflicts: Vec<Option<bool>> = stack.links.iter().map(|l| l.conflicts).collect();
+    assert_eq!(
+        conflicts,
+        [None, Some(true)],
+        "an entry without its mergeability (an older answer) reads as unknown"
     );
 }

@@ -2693,6 +2693,7 @@ mod tests {
             head: format!("b{n}").into(),
             base: format!("b{}", n - 1).into(),
             head_sha: None,
+            conflicts: false,
         };
         // Bottom first: 1 sits on the trunk, 3 is the top.
         let stack = Stack {

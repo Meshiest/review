@@ -476,7 +476,7 @@ enum StateWire {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum MergeableWire {
+pub(super) enum MergeableWire {
     Mergeable,
     Conflicting,
     #[serde(other)]
@@ -485,7 +485,7 @@ enum MergeableWire {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum StatusWire {
+pub(super) enum StatusWire {
     Behind,
     Blocked,
     Clean,
@@ -495,6 +495,19 @@ enum StatusWire {
     Unstable,
     #[serde(other)]
     Unknown,
+}
+
+/// Whether the head conflicts with the base, as `mergeable` and
+/// `mergeStateStatus` say: `None` while GitHub is still computing it, or
+/// when neither was asked for.
+pub(super) fn conflicts(
+    mergeable: Option<MergeableWire>,
+    status: Option<StatusWire>,
+) -> Option<bool> {
+    if mergeable == Some(MergeableWire::Conflicting) || status == Some(StatusWire::Dirty) {
+        return Some(true);
+    }
+    (mergeable == Some(MergeableWire::Mergeable)).then_some(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

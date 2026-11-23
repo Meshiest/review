@@ -664,6 +664,7 @@ mod tests {
                 unresolved_threads: None,
                 web_url: String::new(),
                 head_writable: false,
+                conflicts: None,
             })
         }
 

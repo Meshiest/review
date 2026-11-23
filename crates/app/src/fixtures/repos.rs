@@ -60,6 +60,7 @@ fn build(
         milestone: None,
         web_url: String::new(),
         head_writable: false,
+        conflicts: None,
     }
 }
 

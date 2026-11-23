@@ -291,6 +291,7 @@ impl Session {
                 } else {
                     format!("{} merged", and_list(&merged))
                 };
+                let why = why.trim_end_matches('.');
                 format!("Stack merge stopped at {sigil}{number}: {why}; {kept}")
             }
             None if queued => format!("The stack of {count} joined the merge queue"),
@@ -348,7 +349,7 @@ async fn merge_in_one_request(
         .await;
     let changed = match stack {
         Ok(stack) => stack_changed(plan, &stack),
-        Err(error) => Some(format!("its stack was not read again: {error}")),
+        Err(error) => Some(format!("its stack was not read again: {}", error.reason())),
     };
     if let Some(why) = changed {
         refuse(why, cx);
@@ -374,7 +375,10 @@ async fn merge_in_one_request(
                 let read = match read {
                     Ok(pr) if pr.state == PrState::Merged => Ok(pr),
                     Ok(_) => Err("the forge has not merged it".to_owned()),
-                    Err(error) => Err(format!("it was not read after the merge: {error}")),
+                    Err(error) => Err(format!(
+                        "it was not read after the merge: {}",
+                        error.reason()
+                    )),
                 };
                 this.update(cx, |session, cx| match &read {
                     Ok(pr) => {
@@ -399,14 +403,14 @@ async fn merge_in_one_request(
             this.update(cx, |session, cx| session.stack_merge_done(plan, None, cx))
                 .ok();
         }
-        Err(error) => refuse(error.to_string(), cx),
+        Err(error) => refuse(error.reason(), cx),
     }
 }
 
 /// Why the forge's `stack` is no longer the one `plan` confirmed: its own
 /// stack, with the same pull requests up to the open one in order, on the
-/// same trunk, each open (or merged already) at its confirmed head.
-/// `None` when it still is.
+/// same trunk, each open (or merged already) at its confirmed head and not
+/// known to conflict with its base. `None` when it still is.
 fn stack_changed(plan: &Plan, stack: &Stack) -> Option<String> {
     if stack.source != StackSource::Native {
         return Some("the forge no longer has it in a stack".to_owned());
@@ -444,6 +448,9 @@ fn stack_changed(plan: &Plan, stack: &Stack) -> Option<String> {
                 ));
             }
             None => return Some(format!("the forge did not say the head of {name}")),
+        }
+        if link.conflicts == Some(true) && link.state != PrState::Merged {
+            return Some(format!("{name} has a merge conflict with {}", link.base));
         }
     }
     None
@@ -500,9 +507,9 @@ async fn merge_bottom_up(
 }
 
 /// The turn of the pull request at `at`: read it; it must still be open,
-/// at the head confirmed, and on the branch below it (or already on the
-/// trunk; the bottom one on the trunk); move its base onto the trunk if it
-/// is not there yet; merge it at that head.
+/// at the head confirmed, on the branch below it (or already on the trunk;
+/// the bottom one on the trunk) and not in conflict with it; move its base
+/// onto the trunk if it is not there yet; merge it at that head.
 async fn merge_one(
     this: &WeakEntity<Session>,
     services: &Services,
@@ -524,7 +531,7 @@ async fn merge_one(
     };
     let pr = match call(Op::Read).await {
         Ok(pr) => pr,
-        Err(error) => return Turn::Failed(error.to_string()),
+        Err(error) => return Turn::Failed(error.reason()),
     };
     match pr.state {
         PrState::Merged => return Turn::Merged(Box::new(pr)),
@@ -539,17 +546,27 @@ async fn merge_one(
         ));
     }
     let base = pr.base.name.as_str();
-    if base != plan.base.as_ref() {
+    let retarget = base != plan.base.as_ref();
+    if retarget {
         let below = at.checked_sub(1).map(|below| &plan.members[below].branch);
         if below.is_none_or(|branch| branch.as_ref() != base) {
             return Turn::Failed(format!("its base changed to {base}"));
         }
+    }
+    if pr.conflicts == Some(true) {
+        return Turn::Failed(format!("it has a merge conflict with {base}"));
+    }
+    if retarget {
         this.update(cx, |session, cx| {
             session.stack_progress(&plan.key, at, StepState::Retargeting, cx);
         })
         .ok();
         if let Err(error) = call(Op::Retarget(plan.base.to_string())).await {
-            return Turn::Failed(format!("retargeting onto {} failed: {error}", plan.base));
+            return Turn::Failed(format!(
+                "retargeting onto {} failed: {}",
+                plan.base,
+                error.reason()
+            ));
         }
         this.update(cx, |session, cx| {
             session.stack_progress(&plan.key, at, StepState::Merging, cx);
@@ -563,7 +580,7 @@ async fn merge_one(
     match call(Op::Merge(options)).await {
         Ok(merged) if merged.state == PrState::Merged => Turn::Merged(Box::new(merged)),
         Ok(_) => Turn::Failed("the forge has not merged it yet".to_owned()),
-        Err(error) => Turn::Failed(error.to_string()),
+        Err(error) => Turn::Failed(error.reason()),
     }
 }
 
@@ -601,6 +618,7 @@ mod tests {
                 format!("b{}", number - 1)
             },
             head_sha: Some(pin(number).head),
+            conflicts: None,
         }
     }
 
@@ -663,6 +681,27 @@ mod tests {
         assert_eq!(
             why(|s| s.links[1].head_sha = None).as_deref(),
             Some("the forge did not say the head of #2")
+        );
+        assert_eq!(
+            why(|s| s.links[0].conflicts = Some(true)).as_deref(),
+            Some("#1 has a merge conflict with main")
+        );
+        assert_eq!(
+            why(|s| s.links[1].conflicts = Some(true)).as_deref(),
+            Some("#2 has a merge conflict with b1")
+        );
+        assert_eq!(
+            why(|s| {
+                s.links[0].state = PrState::Merged;
+                s.links[0].conflicts = Some(true);
+            }),
+            None,
+            "a merged one no longer conflicts"
+        );
+        assert_eq!(
+            why(|s| s.links[2].conflicts = Some(true)),
+            None,
+            "nor does the one above it count"
         );
     }
 }

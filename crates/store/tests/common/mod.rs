@@ -92,6 +92,7 @@ pub fn pr(number: u64, state: PrState, updated: i64) -> PullRequest {
         }),
         web_url: format!("https://github.com/acme/widgets/pull/{number}"),
         head_writable: false,
+        conflicts: None,
     }
 }
 

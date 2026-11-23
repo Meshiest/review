@@ -543,7 +543,7 @@ impl Session {
         });
         let key = key.clone();
         cx.spawn(async move |this, cx| {
-            let result = call.await.map_err(|error| error.to_string());
+            let result = call.await.map_err(|error| error.reason());
             this.update(cx, |session, cx| {
                 session.action_done(&key, &action, result, cx);
                 session.refresh_lifecycle(&key, cx);

@@ -309,6 +309,10 @@ async fn stack_follows_base_branches() {
         assert_eq!(stack.position_of(PrNumber(n)), Some(n as usize - 1));
         let bases: Vec<&str> = stack.links.iter().map(|l| l.base.as_str()).collect();
         assert_eq!(bases, ["main", "stack-1", "stack-2"]);
+        assert!(
+            stack.links.iter().all(|l| l.conflicts == Some(false)),
+            "each one is mergeable: {stack:?}"
+        );
     }
     let alone = forgejo.stack(&sandbox(), PrNumber(4)).await.unwrap();
     assert_eq!(alone.links.len(), 1);
@@ -316,6 +320,10 @@ async fn stack_follows_base_branches() {
     let merged = forgejo.stack(&sandbox(), PrNumber(6)).await.unwrap();
     assert_eq!(merged.links.len(), 1);
     assert_eq!(merged.links[0].state, PrState::Merged);
+    assert_eq!(
+        merged.links[0].conflicts, None,
+        "a merged one's mergeable says nothing about a conflict"
+    );
     all_used(replay);
 }
 
