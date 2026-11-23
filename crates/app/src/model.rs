@@ -506,6 +506,9 @@ pub struct StackMember {
     /// Its head commit, where the stack read gave it; a stack merge lands
     /// exactly it.
     pub head_sha: Option<forge::model::Sha>,
+    /// The stack read says it conflicts with its base; false when it does
+    /// not or did not say.
+    pub conflicts: bool,
 }
 
 /// A stack, bottom (on the trunk) first, and the branch the bottom merges into.
@@ -546,6 +549,7 @@ impl Stack {
                     head: link.head.clone().into(),
                     base: link.base.clone().into(),
                     head_sha: link.head_sha.clone(),
+                    conflicts: link.conflicts == Some(true),
                 }
             })
             .collect();

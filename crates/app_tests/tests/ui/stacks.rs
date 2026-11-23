@@ -1,8 +1,9 @@
 //! A stacked pull request's Conversation: the stack chip in the header and
 //! the stack it opens, and merging the stack from the merge box, on
 //! fixtures and on a fake forge (bottom up with retargets, a refusal
-//! midway, a native stack in one request, and each pull request held to
-//! the head, state and base it was confirmed at).
+//! midway, a native stack in one request, each pull request held to the
+//! head, state and base it was confirmed at, a conflict below the open one
+//! holding the stack back, and the forge's reason for a refusal).
 
 use std::sync::Arc;
 
@@ -338,17 +339,19 @@ fn a_refused_merge_midway_stops_the_stack_and_names_it(cx: &mut TestAppContext) 
         !sent.iter().any(|line| line.contains(" 40 ")),
         "nothing is sent for #40 after the refusal: {sent:?}"
     );
-    let steps = steps(&mut shell, &key);
-    assert_eq!(steps[0], (38, StepState::Merged));
-    assert!(
-        matches!(&steps[1], (39, StepState::Failed(why)) if why.contains("is failing")),
-        "{steps:?}"
+    let why = "Required status check \"ci\" is failing";
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::Merged),
+            (39, StepState::Failed(why.into())),
+            (40, StepState::NotMerged),
+        ],
+        "the forge's reason, not the request it answered"
     );
-    assert_eq!(steps[2], (40, StepState::NotMerged));
-    let notice = notice(&mut shell, &key);
-    assert!(
-        notice.starts_with("Stack merge stopped at #39: ") && notice.ends_with("; #38 merged"),
-        "{notice}"
+    assert_eq!(
+        notice(&mut shell, &key),
+        format!("Stack merge stopped at #39: {why}; #38 merged")
     );
     assert_eq!(state(&mut shell, &key), PrState::Open);
     reveal(&mut shell, "merge-box-notice");
@@ -556,5 +559,131 @@ fn a_native_stack_shows_merged_only_what_the_forge_merged(cx: &mut TestAppContex
     assert_eq!(
         notice(&mut shell, &key),
         format!("Stack merge stopped at #39: {why}; #38 and #40 merged")
+    );
+}
+
+/// The stack of `native` or derived pull requests with #38 at the bottom in
+/// conflict with main: the stack button says so and does nothing, and the
+/// stack lists #38 as conflicting.
+fn a_conflict_at_the_bottom_holds_the_stack_back(cx: &mut TestAppContext, native: bool) {
+    let scratch = Scratch::new(if native {
+        "stack-conflict-native"
+    } else {
+        "stack-conflict"
+    });
+    let (mut shell, fake, key) = live_stack_with(cx, &scratch, native, |fake| fake.conflict(38));
+    let why = shell.update(|_, cx| app::pr_header::stack_merge_blocked(&key, cx));
+    assert_eq!(why.as_deref(), Some("#38 has a merge conflict with main"));
+    reveal(&mut shell, "merge-box-stack");
+    assert!(shell.drawn("merge-box-stack-why"), "it says why");
+    shell.click_element(SharedString::from("merge-box-merge-stack"));
+    assert!(
+        !shell.drawn("merge-box-confirm-card"),
+        "it does not ask to merge a stack that conflicts"
+    );
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+
+    shell.click("stack-chip");
+    assert!(shell.drawn("stack-entry-38-conflict"), "the stack marks it");
+    assert!(!shell.drawn("stack-entry-39-conflict"));
+}
+
+#[gpui::test]
+fn a_conflict_at_the_bottom_holds_a_derived_stack_back(cx: &mut TestAppContext) {
+    a_conflict_at_the_bottom_holds_the_stack_back(cx, false);
+}
+
+#[gpui::test]
+fn a_conflict_at_the_bottom_holds_a_native_stack_back(cx: &mut TestAppContext) {
+    a_conflict_at_the_bottom_holds_the_stack_back(cx, true);
+}
+
+#[gpui::test]
+fn a_conflict_since_the_confirmation_stops_the_stack_before_it_merges(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-conflict-later");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    merge_stack_after(&mut shell, &key, || fake.conflict(39));
+    assert_stopped(
+        &mut shell,
+        &fake,
+        &key,
+        &["merge 38 "],
+        39,
+        "it has a merge conflict with cora/pack-reader",
+    );
+}
+
+#[gpui::test]
+fn a_native_stack_with_a_conflict_since_the_confirmation_is_not_sent(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-native-conflict");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, true);
+    merge_stack_after(&mut shell, &key, || fake.conflict(38));
+
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+    let why = "#38 has a merge conflict with main";
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::NotMerged),
+            (39, StepState::NotMerged),
+            (40, StepState::Failed(why.into())),
+        ]
+    );
+    assert_eq!(
+        notice(&mut shell, &key),
+        format!("Stack merge stopped at #40: {why}; nothing was merged")
+    );
+    assert_eq!(state(&mut shell, &key), PrState::Open);
+}
+
+#[gpui::test]
+fn a_refused_native_stack_says_the_forge_reason(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-native-refused");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, true);
+    fake.refuse_stack_merge("Pull request cannot be merged because it has a merge conflict.");
+    merge_stack(&mut shell, &key);
+
+    let sent = fake.retries();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("merge-stack 40 "), "{sent:?}");
+    let why = "Pull request cannot be merged because it has a merge conflict";
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::NotMerged),
+            (39, StepState::NotMerged),
+            (40, StepState::Failed(why.into())),
+        ],
+        "the forge's reason, not the request it answered"
+    );
+    assert_eq!(
+        notice(&mut shell, &key),
+        format!("Stack merge stopped at #40: {why}; nothing was merged")
+    );
+}
+
+#[gpui::test]
+fn a_refused_merge_says_the_forge_reason(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("merge-refused");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    fake.refuse_merge(
+        40,
+        "Head branch was modified. Review and try the merge again.",
+    );
+    reveal(&mut shell, "merge-box");
+    shell.click_element(SharedString::from("merge-box-merge"));
+    reveal(&mut shell, "merge-box-confirm-card");
+    shell.click_element(SharedString::from("merge-box-confirm"));
+    let session = shell.session();
+    let done = key.clone();
+    shell.settle_until("the merge to end", |cx| {
+        session
+            .read(cx)
+            .pr(&done)
+            .is_some_and(|open| open.lifecycle.busy.is_none() && open.lifecycle.notice.is_some())
+    });
+    assert_eq!(
+        notice(&mut shell, &key),
+        "Merge failed: Head branch was modified. Review and try the merge again"
     );
 }

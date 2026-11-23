@@ -817,6 +817,7 @@ impl Fixtures {
                 }),
             web_url: String::new(),
             head_writable: true,
+            conflicts: None,
         })
     }
 
@@ -865,6 +866,7 @@ impl Fixtures {
                     base: prs[ix].base.clone(),
                     head_sha: (!prs[ix].sha.is_empty())
                         .then(|| forge::model::Sha::new(prs[ix].sha.to_string())),
+                    conflicts: false,
                 })
                 .collect(),
         }

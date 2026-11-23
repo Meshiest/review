@@ -57,5 +57,6 @@ pub fn pr(number: u64, head: &str, base: &str) -> PullRequest {
         unresolved_threads: Some(1),
         web_url: format!("https://github.com/Lovelace/review-sandbox/pull/{number}"),
         head_writable: true,
+        conflicts: None,
     }
 }

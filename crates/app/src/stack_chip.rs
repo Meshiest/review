@@ -1,9 +1,9 @@
 //! The stack chip of a pull request's header, as GitHub draws it: "k/n"
 //! with a stack icon beside the state chip, for a pull request in a stack
 //! of two or more. A click opens the stack top first: each pull request's
-//! state, title, number and head branch, the open one marked, and the
-//! branch the bottom one merges into last. Clicking another one opens it
-//! as an inbox row does.
+//! state, title, number and head branch, the open one marked, one known to
+//! conflict with its base marked so, and the branch the bottom one merges
+//! into last. Clicking another one opens it as an inbox row does.
 
 use std::rc::Rc;
 
@@ -150,11 +150,29 @@ fn list(open: &OpenPr, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
                             .child(member.title.clone()),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .tiny(&t)
-                            .truncate()
-                            .text_color(c.text_muted)
-                            .child(format!("{sigil}{number} \u{00B7} {}", member.head)),
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c.text_muted)
+                                    .child(format!("{sigil}{number} \u{00B7} {}", member.head)),
+                            )
+                            .when(member.conflicts, |el| {
+                                el.child(
+                                    h_flex()
+                                        .debug_selector(move || {
+                                            format!("stack-entry-{number}-conflict")
+                                        })
+                                        .flex_none()
+                                        .gap(px(3.0))
+                                        .text_color(c.danger)
+                                        .child(Icon::new(IconName::TriangleAlert).size(px(11.0)))
+                                        .child("Conflicts"),
+                                )
+                            }),
                     ),
             )
     });

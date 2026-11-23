@@ -966,6 +966,7 @@ evil();
             milestone: None,
             web_url: String::new(),
             head_writable: writable,
+            conflicts: None,
         }
     }
 

@@ -883,6 +883,8 @@ pub struct FakeForge {
     /// Stack reads leave out each pull request's head commit, as an older
     /// answer does.
     stack_heads_hidden: AtomicBool,
+    /// Why a stack merge in one request is refused, whatever the stack.
+    stack_refusal: Mutex<Option<String>>,
 }
 
 type AfterMerge = (
@@ -942,7 +944,24 @@ impl FakeForge {
             native_stacks: AtomicBool::new(false),
             after_merges: Mutex::default(),
             stack_heads_hidden: AtomicBool::new(false),
+            stack_refusal: Mutex::default(),
         })
+    }
+
+    /// Pull request `number` conflicts with its base from now on: its reads
+    /// and stack reads say so, and a merge of it, alone or in a stack, is
+    /// refused as GitHub refuses one.
+    pub fn conflict(&self, number: u64) {
+        self.edit_pull_request(number, |pr| pr.conflicts = Some(true));
+    }
+
+    /// From now on a stack merge in one request is refused with `reason`,
+    /// as GitHub answers a refused asynchronous merge.
+    pub fn refuse_stack_merge(&self, reason: &str) {
+        *self
+            .stack_refusal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(reason.to_owned());
     }
 
     /// From now on stack reads do not say any pull request's head commit.
@@ -1401,7 +1420,7 @@ impl forge::Forge for FakeForge {
 
     async fn merge(
         &self,
-        _: &forge::model::RepoRef,
+        repo: &forge::model::RepoRef,
         number: forge::model::PrNumber,
         options: &forge::model::MergeOptions,
     ) -> forge::Result<forge::model::PullRequest> {
@@ -1417,9 +1436,15 @@ impl forge::Forge for FakeForge {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&number.0)
             .cloned();
+        let conflicts = self
+            .all_pull_requests()
+            .iter()
+            .any(|pr| pr.number == number && pr.conflicts == Some(true));
+        let refused =
+            refused.or_else(|| conflicts.then(|| "Pull Request is not mergeable".to_owned()));
         if let Some(reason) = refused {
             return Err(forge::Error::Status {
-                request: format!("merge {number}"),
+                request: format!("PUT /repos/{}/pulls/{number}/merge", repo.path()),
                 status: 405,
                 message: reason,
             });
@@ -1442,7 +1467,7 @@ impl forge::Forge for FakeForge {
 
     async fn merge_stack(
         &self,
-        _: &forge::model::RepoRef,
+        repo: &forge::model::RepoRef,
         number: forge::model::PrNumber,
         options: &forge::model::MergeOptions,
     ) -> forge::Result<forge::model::StackMerge> {
@@ -1459,6 +1484,26 @@ impl forge::Forge for FakeForge {
         };
         let stack = forge::stack_by_base_branch(target, &all);
         let upto = stack.position_of(number).unwrap_or_default();
+        let conflicts = stack.links[..=upto]
+            .iter()
+            .any(|link| link.conflicts == Some(true));
+        let refusal = self
+            .stack_refusal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .or_else(|| {
+                conflicts.then(|| {
+                    "Pull request cannot be merged because it has a merge conflict.".to_owned()
+                })
+            });
+        if let Some(message) = refusal {
+            return Err(forge::Error::Status {
+                request: format!("PUT /repos/{}/pulls/{number}/merge-async", repo.path()),
+                status: 422,
+                message,
+            });
+        }
         // A refused one stays open though the answer says merged, as
         // after the forge lost one of them.
         let refusals = self

@@ -63,6 +63,8 @@
                   "latestReviews": {
                     "nodes": []
                   },
+                  "mergeStateStatus": "CLEAN",
+                  "mergeable": "MERGEABLE",
                   "number": 1,
                   "reviewDecision": null,
                   "reviewRequests": {
@@ -145,6 +147,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 1,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -196,6 +200,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 2,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -247,6 +253,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 3,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -298,6 +306,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 4,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -349,6 +359,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 5,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -400,6 +412,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 8,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -485,6 +499,8 @@
                   "latestReviews": {
                     "nodes": []
                   },
+                  "mergeStateStatus": "CLEAN",
+                  "mergeable": "MERGEABLE",
                   "number": 2,
                   "reviewDecision": null,
                   "reviewRequests": {
@@ -567,6 +583,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 1,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -618,6 +636,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 2,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -669,6 +689,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 3,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -720,6 +742,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 4,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -771,6 +795,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 5,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -822,6 +848,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 8,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -907,6 +935,8 @@
                   "latestReviews": {
                     "nodes": []
                   },
+                  "mergeStateStatus": "CLEAN",
+                  "mergeable": "MERGEABLE",
                   "number": 3,
                   "reviewDecision": null,
                   "reviewRequests": {
@@ -989,6 +1019,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 1,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1040,6 +1072,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 2,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1091,6 +1125,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 3,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1142,6 +1178,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 4,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1193,6 +1231,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 5,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1244,6 +1284,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 8,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1329,6 +1371,8 @@
                   "latestReviews": {
                     "nodes": []
                   },
+                  "mergeStateStatus": "CLEAN",
+                  "mergeable": "MERGEABLE",
                   "number": 2,
                   "reviewDecision": null,
                   "reviewRequests": {
@@ -1411,6 +1455,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 1,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1462,6 +1508,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 2,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1513,6 +1561,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 3,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1564,6 +1614,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 4,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1615,6 +1667,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 5,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1666,6 +1720,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 8,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1751,6 +1807,8 @@
                   "latestReviews": {
                     "nodes": []
                   },
+                  "mergeStateStatus": "CLEAN",
+                  "mergeable": "MERGEABLE",
                   "number": 4,
                   "reviewDecision": null,
                   "reviewRequests": {
@@ -1833,6 +1891,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 1,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1884,6 +1944,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 2,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1935,6 +1997,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 3,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -1986,6 +2050,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 4,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -2037,6 +2103,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 5,
                       "reviewDecision": null,
                       "reviewRequests": {
@@ -2088,6 +2156,8 @@
                       "latestReviews": {
                         "nodes": []
                       },
+                      "mergeStateStatus": "CLEAN",
+                      "mergeable": "MERGEABLE",
                       "number": 8,
                       "reviewDecision": null,
                       "reviewRequests": {

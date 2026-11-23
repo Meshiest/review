@@ -110,3 +110,49 @@ pub enum Error {
     #[error("forge runtime stopped")]
     Shutdown,
 }
+
+impl Error {
+    /// What went wrong without the request it went wrong on, to sit inside
+    /// a sentence: a refusal's message (`HTTP 422` when the forge gave
+    /// none), a GraphQL error's, and the whole text of any other error, each
+    /// without a trailing period.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        let text = match self {
+            Self::Status {
+                status, message, ..
+            } if message.trim().is_empty() => format!("HTTP {status}"),
+            Self::Status { message, .. } | Self::GraphQl { message, .. } => message.clone(),
+            other => other.to_string(),
+        };
+        text.trim().trim_end_matches('.').to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_leaves_out_the_request_and_the_trailing_period() {
+        let refusal = |message: &str| Error::Status {
+            request: "PUT /repos/acme/api/pulls/780/merge-async".to_owned(),
+            status: 422,
+            message: message.to_owned(),
+        };
+        assert_eq!(
+            refusal("Pull request cannot be merged because it has a merge conflict.").reason(),
+            "Pull request cannot be merged because it has a merge conflict"
+        );
+        assert_eq!(refusal(" ").reason(), "HTTP 422");
+        let graphql = Error::GraphQl {
+            operation: "MergePullRequest".to_owned(),
+            message: "Head branch was modified.".to_owned(),
+        };
+        assert_eq!(graphql.reason(), "Head branch was modified");
+        let missing = Error::NotFound {
+            request: "pull request 7".to_owned(),
+        };
+        assert_eq!(missing.reason(), "not found: pull request 7");
+    }
+}

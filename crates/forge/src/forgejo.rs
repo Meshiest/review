@@ -927,6 +927,8 @@ struct ApiPull {
     state: String,
     draft: bool,
     merged: bool,
+    /// False for a conflict, and for a draft whatever its branch.
+    mergeable: Option<bool>,
     base: ApiBranch,
     head: ApiBranch,
     merge_base: Option<String>,
@@ -986,6 +988,10 @@ impl ApiPull {
             reviews,
         );
         let review_decision = ReviewDecision::from_reviewers(&reviewers);
+        let conflicts = self
+            .mergeable
+            .filter(|_| state == PrState::Open)
+            .map(|mergeable| !mergeable);
         PullRequest {
             id: PullRequestId::new(self.id.to_string()),
             repo: repo.clone(),
@@ -1022,6 +1028,7 @@ impl ApiPull {
             unresolved_threads: None,
             web_url: self.html_url,
             head_writable,
+            conflicts,
         }
     }
 }
@@ -1646,6 +1653,39 @@ fn build_checks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_pull_request_that_cannot_merge_conflicts() {
+        let conflicts = |fields: serde_json::Value| {
+            let pull: ApiPull = serde_json::from_value(fields).unwrap();
+            let repo = RepoRef::new("forge.test", "cora", "review-sandbox");
+            pull.into_pull_request("forge.test", &repo, &[], None)
+                .conflicts
+        };
+        let open = serde_json::json!({"number": 7, "state": "open"});
+        let with = |extra: serde_json::Value| {
+            let mut fields = open.clone();
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            fields
+        };
+        assert_eq!(
+            conflicts(with(serde_json::json!({"mergeable": false}))),
+            Some(true)
+        );
+        assert_eq!(
+            conflicts(with(serde_json::json!({"mergeable": true}))),
+            Some(false)
+        );
+        assert_eq!(conflicts(open.clone()), None, "not said");
+        assert_eq!(
+            conflicts(with(serde_json::json!({"mergeable": false, "draft": true}))),
+            None,
+            "a draft never reads as mergeable"
+        );
+    }
 
     #[test]
     fn reads_actions_targets() {

@@ -557,6 +557,11 @@ pub(crate) struct StackLine {
     /// request, the stack read's for the ones below; `None` where unknown.
     pub head: Option<Sha>,
     pub branch: SharedString,
+    /// The branch it merges into: the trunk for the bottom one, else the
+    /// branch below it.
+    pub base: SharedString,
+    /// The stack read says it conflicts with `base`.
+    pub conflicts: bool,
 }
 
 impl StackFacts {
@@ -574,6 +579,8 @@ impl StackFacts {
                         member.head_sha.clone()
                     },
                     branch: member.head.clone(),
+                    base: member.base.clone(),
+                    conflicts: member.conflicts,
                 })
                 .collect(),
             base: stack.base.clone(),
@@ -596,6 +603,13 @@ impl StackFacts {
             .map(|line| line.number)
     }
 
+    /// The bottom-most pull request below this one known to conflict with
+    /// its base. This one's own conflict is its mergeability's to say.
+    fn conflicting(&self) -> Option<&StackLine> {
+        let (_, below) = self.lines.split_last()?;
+        below.iter().find(|line| line.conflicts)
+    }
+
     /// Every line at its head; `None` while one is unknown.
     fn pins(&self) -> Option<Vec<StackPin>> {
         self.lines
@@ -609,6 +623,13 @@ impl StackFacts {
             })
             .collect()
     }
+}
+
+/// Why the stack button of `key`'s merge box cannot be pressed, as the box
+/// says; `None` when it can, or `key` is not open.
+#[must_use]
+pub fn stack_merge_blocked(key: &PrKey, cx: &App) -> Option<String> {
+    Facts::read(Session::global(cx).read(cx), key, None)?.stack_merge_disabled()
 }
 
 impl Facts {
@@ -745,6 +766,15 @@ impl Facts {
         self.stack_merge_action()
             .and_then(|action| self.unsupported(&action))
             .or_else(|| self.merge_disabled())
+            .or_else(|| {
+                let line = self.stack.as_ref()?.conflicting()?;
+                Some(format!(
+                    "{}{} has a merge conflict with {}",
+                    self.forge.sigil(),
+                    line.number,
+                    line.base
+                ))
+            })
             .or_else(|| {
                 let number = self.stack.as_ref()?.unknown_head()?;
                 Some(format!(

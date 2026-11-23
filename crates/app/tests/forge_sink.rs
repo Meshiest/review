@@ -89,6 +89,7 @@ fn pr(number: PrNumber) -> PullRequest {
         milestone: None,
         web_url: String::new(),
         head_writable: true,
+        conflicts: None,
     }
 }
 

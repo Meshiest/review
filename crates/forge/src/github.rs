@@ -150,12 +150,22 @@ macro_rules! check_fields {
     };
 }
 
+/// Whether a pull request conflicts with its base, asked where a stack
+/// merge needs it: on a pull request's own read and its stack's.
+macro_rules! conflict_fields {
+    () => {
+        "mergeable mergeStateStatus"
+    };
+}
+
 macro_rules! stack_fields {
     () => {
         concat!(
             "stack{id number entries(first:100){",
             page_info!(),
-            " nodes{position pullRequest{number title state isDraft headRefName headRefOid baseRefName}}}}"
+            " nodes{position pullRequest{number title state isDraft headRefName headRefOid              baseRefName ",
+            conflict_fields!(),
+            "}}}}"
         )
     };
 }
@@ -204,7 +214,10 @@ const INBOX: &str = concat!(
     "}}}}"
 );
 
-const PULL_REQUEST: &str = on_pull_request!("PullRequest", pull_request_fields!());
+const PULL_REQUEST: &str = on_pull_request!(
+    "PullRequest",
+    concat!(pull_request_fields!(), " ", conflict_fields!())
+);
 
 const THREADS: &str = on_pull_request!("PullRequestThreads", conversation_fields!());
 
@@ -223,7 +236,13 @@ const SNAPSHOT: &str = on_pull_request!(
 
 const STACK: &str = on_pull_request!(
     "PullRequestStack",
-    concat!(pull_request_fields!(), " ", stack_fields!())
+    concat!(
+        pull_request_fields!(),
+        " ",
+        conflict_fields!(),
+        " ",
+        stack_fields!()
+    )
 );
 
 const FILES: &str = on_pull_request_page!("PullRequestFiles", "files", "path viewerViewedState");
@@ -235,6 +254,8 @@ const OPEN_PULL_REQUESTS: &str = concat!(
     page_info!(),
     " nodes{",
     pull_request_fields!(),
+    " ",
+    conflict_fields!(),
     "}}}}"
 );
 
@@ -292,7 +313,9 @@ const STACK_ENTRIES_PAGE: &str = concat!(
     "query StackEntriesPage($id:ID!,$after:String){node(id:$id){\
      ... on PullRequestStack{entries(first:100,after:$after){",
     page_info!(),
-    " nodes{position pullRequest{number title state isDraft headRefName headRefOid baseRefName}}}}}}"
+    " nodes{position pullRequest{number title state isDraft headRefName headRefOid baseRefName ",
+    conflict_fields!(),
+    "}}}}}}"
 );
 
 /// The search text of an inbox section: always pull requests, newest update
@@ -527,6 +550,7 @@ impl GitHub {
             unresolved_threads,
             web_url: node.url,
             head_writable: node.viewer_can_apply_suggestion,
+            conflicts: lifecycle::conflicts(node.mergeable, node.merge_state_status),
         })
     }
 
@@ -739,6 +763,7 @@ impl Forge for GitHub {
                     head: pr.head_ref_name,
                     base: pr.base_ref_name,
                     head_sha: pr.head_ref_oid.filter(|oid| !oid.is_empty()).map(Sha::new),
+                    conflicts: lifecycle::conflicts(pr.mergeable, pr.merge_state_status),
                 })
                 .collect();
             if !links.is_empty() {
@@ -1248,6 +1273,10 @@ struct PullRequestNode {
     #[serde(default)]
     thread_counts: Option<Connection<ThreadCount>>,
     commits: Connection<HeadCommit>,
+    #[serde(default)]
+    mergeable: Option<lifecycle::MergeableWire>,
+    #[serde(default)]
+    merge_state_status: Option<lifecycle::StatusWire>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -1599,6 +1628,10 @@ struct StackPullRequest {
     #[serde(default)]
     head_ref_oid: Option<String>,
     base_ref_name: String,
+    #[serde(default)]
+    mergeable: Option<lifecycle::MergeableWire>,
+    #[serde(default)]
+    merge_state_status: Option<lifecycle::StatusWire>,
 }
 
 // ---- mapping --------------------------------------------------------------

@@ -457,7 +457,7 @@ impl Forge for GitLab {
             "query Stack($path: ID!, $iid: String!) {{
                project(fullPath: $path) {{ mergeRequest(iid: $iid) {{
                  ...MrFields
-                 stack {{ iid title state draft sourceBranch targetBranch diffHeadSha }}
+                 stack {{ iid title state draft sourceBranch targetBranch diffHeadSha conflicts }}
                }} }}
              }}
              {MR_FIELDS}"
@@ -764,6 +764,7 @@ const MR_FIELDS: &str = "fragment MrFields on MergeRequest {
   userNotesCount resolvableDiscussionsCount resolvedDiscussionsCount
   headPipeline { id status }
   userPermissions { pushToSourceBranch }
+  conflicts
 }";
 
 const CONNECTION: &str = "nodes { ...MrFields } pageInfo { hasNextPage endCursor }";
@@ -938,6 +939,8 @@ struct GqlMr {
     resolved_discussions_count: Option<u32>,
     head_pipeline: Option<GqlPipeline>,
     user_permissions: Option<GqlMrPermissions>,
+    #[serde(default)]
+    conflicts: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1032,6 +1035,8 @@ struct GqlStackEntry {
     target_branch: String,
     #[serde(default)]
     diff_head_sha: Option<String>,
+    #[serde(default)]
+    conflicts: Option<bool>,
 }
 
 impl GqlStackEntry {
@@ -1047,6 +1052,7 @@ impl GqlStackEntry {
                 .as_deref()
                 .filter(|sha| !sha.is_empty())
                 .map(Sha::new),
+            conflicts: self.conflicts,
         })
     }
 }
@@ -1412,6 +1418,7 @@ fn to_pull_request(host: &str, mr: &GqlMr) -> Result<PullRequest> {
             .user_permissions
             .as_ref()
             .is_some_and(|permissions| permissions.push_to_source_branch),
+        conflicts: mr.conflicts,
     })
 }
 
@@ -1902,6 +1909,25 @@ b
     }
 
     #[test]
+    fn a_stack_entry_says_whether_it_conflicts() {
+        let entry = |conflicts: Value| {
+            let mut fields = json!({"iid": "2", "title": "B", "state": "opened",
+                                    "sourceBranch": "b", "targetBranch": "a"});
+            if !conflicts.is_null() {
+                fields["conflicts"] = conflicts;
+            }
+            serde_json::from_value::<GqlStackEntry>(fields)
+                .unwrap()
+                .link()
+                .unwrap()
+                .conflicts
+        };
+        assert_eq!(entry(json!(true)), Some(true));
+        assert_eq!(entry(json!(false)), Some(false));
+        assert_eq!(entry(Value::Null), None, "an older answer without it");
+    }
+
+    #[test]
     fn stack_order_follows_the_branch_chain() {
         let link = |number, head: &str, base: &str| StackLink {
             number: PrNumber(number),
@@ -1910,6 +1936,7 @@ b
             head: head.to_owned(),
             base: base.to_owned(),
             head_sha: None,
+            conflicts: None,
         };
         let ordered = order_stack(vec![
             link(3, "c", "b"),

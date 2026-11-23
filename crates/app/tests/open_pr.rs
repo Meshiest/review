@@ -160,6 +160,7 @@ fn snapshot(repo: &RepoRef, head: &str) -> Snapshot {
             milestone: None,
             web_url: String::new(),
             head_writable: true,
+            conflicts: None,
         },
         threads: Vec::new(),
         checks: Vec::new(),

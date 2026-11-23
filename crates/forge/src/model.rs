@@ -574,6 +574,13 @@ pub struct PullRequest {
     /// `permissions.push`). False when the forge did not say.
     #[serde(default)]
     pub head_writable: bool,
+    /// Its head conflicts with its base: `Some(true)` a conflict,
+    /// `Some(false)` none, `None` where the read did not ask (GitHub asks on
+    /// a pull request's own read and its stack's, not on inbox rows) or the
+    /// forge is still computing it (GitHub `mergeable` and
+    /// `mergeStateStatus`, GitLab `conflicts`, Forgejo `mergeable`).
+    #[serde(default)]
+    pub conflicts: Option<bool>,
 }
 
 impl PullRequest {
@@ -1165,6 +1172,10 @@ pub struct StackLink {
     /// Its head commit, where the forge says; a stack merge lands exactly it.
     #[serde(default)]
     pub head_sha: Option<Sha>,
+    /// Its head conflicts with its base, as [`PullRequest::conflicts`];
+    /// `None` where the forge did not say.
+    #[serde(default)]
+    pub conflicts: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
