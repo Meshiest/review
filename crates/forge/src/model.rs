@@ -1162,6 +1162,9 @@ pub struct StackLink {
     pub state: PrState,
     pub head: String,
     pub base: String,
+    /// Its head commit, where the forge says; a stack merge lands exactly it.
+    #[serde(default)]
+    pub head_sha: Option<Sha>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

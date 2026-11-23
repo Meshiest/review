@@ -457,7 +457,7 @@ impl Forge for GitLab {
             "query Stack($path: ID!, $iid: String!) {{
                project(fullPath: $path) {{ mergeRequest(iid: $iid) {{
                  ...MrFields
-                 stack {{ iid title state draft sourceBranch targetBranch }}
+                 stack {{ iid title state draft sourceBranch targetBranch diffHeadSha }}
                }} }}
              }}
              {MR_FIELDS}"
@@ -1030,6 +1030,8 @@ struct GqlStackEntry {
     draft: bool,
     source_branch: String,
     target_branch: String,
+    #[serde(default)]
+    diff_head_sha: Option<String>,
 }
 
 impl GqlStackEntry {
@@ -1040,6 +1042,11 @@ impl GqlStackEntry {
             state: pr_state(&self.state, self.draft),
             head: self.source_branch.clone(),
             base: self.target_branch.clone(),
+            head_sha: self
+                .diff_head_sha
+                .as_deref()
+                .filter(|sha| !sha.is_empty())
+                .map(Sha::new),
         })
     }
 }
@@ -1902,6 +1909,7 @@ b
             state: PrState::Open,
             head: head.to_owned(),
             base: base.to_owned(),
+            head_sha: None,
         };
         let ordered = order_stack(vec![
             link(3, "c", "b"),

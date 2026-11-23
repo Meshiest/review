@@ -12,7 +12,7 @@ use forge::gitlab::GitLab;
 use forge::http::{HttpClient, HttpOptions, ManualClock, Method, Transport};
 use forge::model::{
     CiState, DiffStat, ForgeKind, InboxSection, LineRef, PrNumber, PrState, PullRequest, RepoRef,
-    Resolution, ReviewState, Side, StackSource, Thread,
+    Resolution, ReviewState, Sha, Side, StackSource, Thread,
 };
 use forge::record::{
     Cassette, Exchange, RECORD_ENV, RecordedBody, RecordedRequest, RecordedResponse,
@@ -316,6 +316,20 @@ async fn stacks_use_the_native_field_then_the_base_branch_rule() {
                 (3, "stack-3", "stack-2"),
             ]
         );
+        let heads: Vec<Option<&str>> = stack
+            .links
+            .iter()
+            .map(|l| l.head_sha.as_ref().map(Sha::as_str))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                Some("3801d3ed0f2245e438b894b470fef14b0c854a45"),
+                Some("90102e0c959f12b8026b0dea2b151b23f047a597"),
+                Some("a6d42e21e30f75e11c6c688ac9c1058644ea3e57"),
+            ],
+            "each one's head, which a stack merge pins"
+        );
         assert_eq!(
             stack.position_of(PrNumber(number)),
             Some(number as usize - 1)
@@ -326,6 +340,11 @@ async fn stacks_use_the_native_field_then_the_base_branch_rule() {
     assert_eq!(alone.source, StackSource::BaseBranch);
     assert_eq!(alone.links.len(), 1);
     assert_eq!(alone.links[0].number, PrNumber(4));
+    assert_eq!(
+        alone.links[0].head_sha.as_ref().map(Sha::as_str),
+        Some("b4c0f065a76a078b65e2203939f82c430b7f4888"),
+        "a derived link has the pull request's head"
+    );
     finish(replay);
 }
 

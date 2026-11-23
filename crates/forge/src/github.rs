@@ -155,7 +155,7 @@ macro_rules! stack_fields {
         concat!(
             "stack{id number entries(first:100){",
             page_info!(),
-            " nodes{position pullRequest{number title state isDraft headRefName baseRefName}}}}"
+            " nodes{position pullRequest{number title state isDraft headRefName headRefOid baseRefName}}}}"
         )
     };
 }
@@ -292,7 +292,7 @@ const STACK_ENTRIES_PAGE: &str = concat!(
     "query StackEntriesPage($id:ID!,$after:String){node(id:$id){\
      ... on PullRequestStack{entries(first:100,after:$after){",
     page_info!(),
-    " nodes{position pullRequest{number title state isDraft headRefName baseRefName}}}}}}"
+    " nodes{position pullRequest{number title state isDraft headRefName headRefOid baseRefName}}}}}}"
 );
 
 /// The search text of an inbox section: always pull requests, newest update
@@ -738,6 +738,7 @@ impl Forge for GitHub {
                     state: pr_state(pr.state, pr.is_draft),
                     head: pr.head_ref_name,
                     base: pr.base_ref_name,
+                    head_sha: pr.head_ref_oid.filter(|oid| !oid.is_empty()).map(Sha::new),
                 })
                 .collect();
             if !links.is_empty() {
@@ -1595,6 +1596,8 @@ struct StackPullRequest {
     state: PrStateWire,
     is_draft: bool,
     head_ref_name: String,
+    #[serde(default)]
+    head_ref_oid: Option<String>,
     base_ref_name: String,
 }
 

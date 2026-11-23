@@ -72,5 +72,6 @@ fn link(pr: &PullRequest) -> StackLink {
         state: pr.state,
         head: pr.head.name.clone(),
         base: pr.base.name.clone(),
+        head_sha: (!pr.head.sha.as_str().is_empty()).then(|| pr.head.sha.clone()),
     }
 }
