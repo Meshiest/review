@@ -863,6 +863,8 @@ impl Fixtures {
                     state: prs[ix].state,
                     head: prs[ix].head.clone(),
                     base: prs[ix].base.clone(),
+                    head_sha: (!prs[ix].sha.is_empty())
+                        .then(|| forge::model::Sha::new(prs[ix].sha.to_string())),
                 })
                 .collect(),
         }

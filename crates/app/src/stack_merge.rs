@@ -1,20 +1,23 @@
 //! Merging a stack from the bottom up to the open pull request.
 //!
-//! A native stack on a forge that merges one in a request (GitHub's
-//! asynchronous merge) goes in that one request, all or nothing. Every
-//! other stack is merged here, one pull request at a time from the bottom:
-//! each is read again, retargeted onto the trunk when its base is still the
-//! branch below (GitHub, GitLab and Forgejo usually retarget it themselves
-//! when the one below merges), then merged with the chosen method. The
-//! first refusal stops it, naming the pull request and the forge's reason;
-//! the ones merged before it stay merged.
+//! Every pull request merges at the head it was confirmed at, or not at
+//! all. A native stack on a forge that merges one in a request (GitHub's
+//! asynchronous merge) goes in that one request, all or nothing, once the
+//! forge's stack read again is still the one confirmed. Every other stack
+//! is merged here, one pull request at a time from the bottom: each is
+//! read again and must still be open, at its confirmed head and on the
+//! branch below (or already the trunk); it is retargeted onto the trunk
+//! when its base is still the branch below (GitHub, GitLab and Forgejo
+//! usually retarget it themselves when the one below merges), then merged
+//! with the chosen method. The first refusal stops it, naming the pull
+//! request and the reason; the ones merged before it stay merged.
 
 use std::sync::Arc;
 
-use forge::model::{MergeMethod, MergeOptions, PrState, Sha, StackMerge};
+use forge::model::{ForgeKind, MergeMethod, MergeOptions, PrState, Stack, StackMerge, StackSource};
 use gpui::{AsyncApp, Context, SharedString, WeakEntity};
 
-use crate::lifecycle::{Action, Notice, and_list};
+use crate::lifecycle::{Action, Notice, StackPin, and_list};
 use crate::model::{PrKey, PrNumber, PullRequest};
 use crate::services::Services;
 use crate::session::Session;
@@ -95,11 +98,23 @@ impl StackProgress {
 #[derive(Clone)]
 struct Plan {
     key: PrKey,
+    forge: ForgeKind,
     method: MergeMethod,
     delete_branch: bool,
-    head: Sha,
-    numbers: Vec<PrNumber>,
+    /// Bottom first, ending with the open pull request.
+    members: Vec<StackPin>,
     base: SharedString,
+}
+
+impl Plan {
+    fn numbers(&self) -> Vec<PrNumber> {
+        self.members.iter().map(|pin| pin.number).collect()
+    }
+
+    /// `number` as the forge names it, `#7` or `!7`.
+    fn name(&self, number: PrNumber) -> String {
+        format!("{}{number}", self.forge.sigil())
+    }
 }
 
 /// How one pull request's turn ended.
@@ -121,22 +136,16 @@ impl Session {
         let Action::MergeStack {
             method,
             delete_branch,
-            ref head,
-            ref numbers,
+            ref members,
             ref base,
             native,
         } = action
         else {
             return;
         };
-        let plan = Plan {
-            key: key.clone(),
-            method,
-            delete_branch,
-            head: head.clone(),
-            numbers: numbers.clone(),
-            base: base.clone(),
-        };
+        if members.is_empty() {
+            return;
+        }
         let one_request = native
             && self
                 .capabilities_for(key)
@@ -144,10 +153,18 @@ impl Session {
         let Some(open) = self.pr_mut(key) else {
             return;
         };
+        let plan = Plan {
+            key: key.clone(),
+            forge: open.pr.forge,
+            method,
+            delete_branch,
+            members: members.clone(),
+            base: base.clone(),
+        };
         let steps = plan
-            .numbers
-            .iter()
-            .map(|&number| StackStep {
+            .numbers()
+            .into_iter()
+            .map(|number| StackStep {
                 number,
                 title: open
                     .stack
@@ -163,7 +180,7 @@ impl Session {
         open.lifecycle.notice = None;
         let Some(services) = services else {
             // Fixtures: every pull request merges as asked.
-            for (at, &number) in plan.numbers.iter().enumerate() {
+            for (at, number) in plan.numbers().into_iter().enumerate() {
                 self.stack_progress(key, at, StepState::Merged, cx);
                 self.stack_member_merged(&plan, number, None, cx);
             }
@@ -266,7 +283,7 @@ impl Session {
         let queued = progress
             .as_ref()
             .is_some_and(|p| p.steps.iter().any(|s| s.state == StepState::Queued));
-        let count = plan.numbers.len();
+        let count = plan.members.len();
         let text = match failed {
             Some((number, why)) => {
                 let kept = if merged.is_empty() {
@@ -289,14 +306,16 @@ impl Session {
 }
 
 /// A native stack in the forge's one request: every line merging, then
-/// all merged, all queued, or the reason none merged.
+/// all merged, all queued, or the reason none merged. The forge's stack is
+/// read again first and must still be the one confirmed; afterwards each
+/// pull request is read and shows merged only if the forge says so.
 async fn merge_in_one_request(
     this: &WeakEntity<Session>,
     services: &Services,
     plan: &Plan,
     cx: &mut AsyncApp,
 ) {
-    let count = plan.numbers.len();
+    let count = plan.members.len();
     let update = |state: StepState, cx: &mut AsyncApp| {
         this.update(cx, |session, cx| {
             for at in 0..count {
@@ -305,9 +324,38 @@ async fn merge_in_one_request(
         })
         .ok();
     };
+    let refuse = |why: String, cx: &mut AsyncApp| {
+        this.update(cx, |session, cx| {
+            for at in 0..count {
+                session.stack_progress(&plan.key, at, StepState::NotMerged, cx);
+            }
+            session.stack_progress(
+                &plan.key,
+                count - 1,
+                StepState::Failed(why.clone().into()),
+                cx,
+            );
+            session.stack_merge_done(plan, Some((plan.key.number, why)), cx);
+        })
+        .ok();
+    };
     update(StepState::Merging, cx);
     let (repo, number) = (plan.key.repo.clone(), plan.key.number);
-    let options = MergeOptions::new(plan.method, plan.head.clone());
+    let stack = services
+        .forge(&plan.key.repo.host, move |forge| async move {
+            forge.stack(&repo, number).await
+        })
+        .await;
+    let changed = match stack {
+        Ok(stack) => stack_changed(plan, &stack),
+        Err(error) => Some(format!("its stack was not read again: {error}")),
+    };
+    if let Some(why) = changed {
+        refuse(why, cx);
+        return;
+    }
+    let (repo, head) = (plan.key.repo.clone(), plan.members[count - 1].head.clone());
+    let options = MergeOptions::new(plan.method, head);
     let merged = services
         .forge(&plan.key.repo.host, move |forge| async move {
             forge.merge_stack(&repo, number, &options).await
@@ -315,21 +363,35 @@ async fn merge_in_one_request(
         .await;
     match merged {
         Ok(StackMerge::Merged) => {
-            for (at, &number) in plan.numbers.iter().enumerate() {
+            let mut failed = None;
+            for (at, number) in plan.numbers().into_iter().enumerate() {
                 let repo = plan.key.repo.clone();
                 let read = services
                     .forge(&plan.key.repo.host, move |forge| async move {
                         forge.pull_request(&repo, number).await
                     })
-                    .await
-                    .ok();
-                this.update(cx, |session, cx| {
-                    session.stack_progress(&plan.key, at, StepState::Merged, cx);
-                    session.stack_member_merged(plan, number, read, cx);
+                    .await;
+                let read = match read {
+                    Ok(pr) if pr.state == PrState::Merged => Ok(pr),
+                    Ok(_) => Err("the forge has not merged it".to_owned()),
+                    Err(error) => Err(format!("it was not read after the merge: {error}")),
+                };
+                this.update(cx, |session, cx| match &read {
+                    Ok(pr) => {
+                        session.stack_progress(&plan.key, at, StepState::Merged, cx);
+                        session.stack_member_merged(plan, number, Some(pr.clone()), cx);
+                    }
+                    Err(why) => {
+                        let state = StepState::Failed(why.clone().into());
+                        session.stack_progress(&plan.key, at, state, cx);
+                    }
                 })
                 .ok();
+                if let Err(why) = read {
+                    failed.get_or_insert((number, why));
+                }
             }
-            this.update(cx, |session, cx| session.stack_merge_done(plan, None, cx))
+            this.update(cx, |session, cx| session.stack_merge_done(plan, failed, cx))
                 .ok();
         }
         Ok(StackMerge::Queued) => {
@@ -337,23 +399,54 @@ async fn merge_in_one_request(
             this.update(cx, |session, cx| session.stack_merge_done(plan, None, cx))
                 .ok();
         }
-        Err(error) => {
-            let why = error.to_string();
-            this.update(cx, |session, cx| {
-                for at in 0..count {
-                    session.stack_progress(&plan.key, at, StepState::NotMerged, cx);
-                }
-                session.stack_progress(
-                    &plan.key,
-                    count - 1,
-                    StepState::Failed(why.clone().into()),
-                    cx,
-                );
-                session.stack_merge_done(plan, Some((plan.key.number, why)), cx);
-            })
-            .ok();
+        Err(error) => refuse(error.to_string(), cx),
+    }
+}
+
+/// Why the forge's `stack` is no longer the one `plan` confirmed: its own
+/// stack, with the same pull requests up to the open one in order, on the
+/// same trunk, each open (or merged already) at its confirmed head.
+/// `None` when it still is.
+fn stack_changed(plan: &Plan, stack: &Stack) -> Option<String> {
+    if stack.source != StackSource::Native {
+        return Some("the forge no longer has it in a stack".to_owned());
+    }
+    let upto = stack.position_of(plan.key.number).map_or(0, |at| at + 1);
+    let links = &stack.links[..upto];
+    let numbers: Vec<PrNumber> = links.iter().map(|link| link.number).collect();
+    if numbers != plan.numbers() {
+        let names: Vec<String> = numbers.iter().map(|&n| plan.name(n)).collect();
+        return Some(if names.is_empty() {
+            "it is no longer in its stack".to_owned()
+        } else {
+            format!("its stack is now {}", and_list(&names))
+        });
+    }
+    if let Some(bottom) = links.first()
+        && bottom.base != plan.base.as_ref()
+    {
+        let name = plan.name(bottom.number);
+        return Some(format!("the base of {name} changed to {}", bottom.base));
+    }
+    for (link, pin) in links.iter().zip(&plan.members) {
+        let name = plan.name(link.number);
+        match link.state {
+            PrState::Open | PrState::Merged => {}
+            PrState::Draft => return Some(format!("{name} is a draft")),
+            PrState::Closed => return Some(format!("{name} is closed")),
+        }
+        match &link.head_sha {
+            Some(sha) if *sha == pin.head => {}
+            Some(sha) => {
+                return Some(format!(
+                    "the head of {name} moved to {} since you confirmed",
+                    sha.short()
+                ));
+            }
+            None => return Some(format!("the forge did not say the head of {name}")),
         }
     }
+    None
 }
 
 /// One pull request at a time from the bottom, stopping at the first
@@ -364,7 +457,7 @@ async fn merge_bottom_up(
     plan: &Plan,
     cx: &mut AsyncApp,
 ) {
-    for (at, &number) in plan.numbers.iter().enumerate() {
+    for (at, number) in plan.numbers().into_iter().enumerate() {
         let state = |state: StepState, cx: &mut AsyncApp| {
             this.update(cx, |session, cx| {
                 session.stack_progress(&plan.key, at, state, cx);
@@ -372,7 +465,7 @@ async fn merge_bottom_up(
             .ok();
         };
         state(StepState::Merging, cx);
-        let turn = merge_one(this, services, plan, at, number, cx).await;
+        let turn = merge_one(this, services, plan, at, cx).await;
         match turn {
             Turn::Merged(pr) => {
                 this.update(cx, |session, cx| {
@@ -406,17 +499,19 @@ async fn merge_bottom_up(
         .ok();
 }
 
-/// `number`'s turn: read it, move its base onto the trunk if it is not
-/// there yet, merge it. The open pull request merges at the head its
-/// confirmation named; the ones below at the head just read.
+/// The turn of the pull request at `at`: read it; it must still be open,
+/// at the head confirmed, and on the branch below it (or already on the
+/// trunk; the bottom one on the trunk); move its base onto the trunk if it
+/// is not there yet; merge it at that head.
 async fn merge_one(
     this: &WeakEntity<Session>,
     services: &Services,
     plan: &Plan,
     at: usize,
-    number: PrNumber,
     cx: &mut AsyncApp,
 ) -> Turn {
+    let pin = &plan.members[at];
+    let number = pin.number;
     let call = |op: Op| {
         let repo = plan.key.repo.clone();
         services.forge(&plan.key.repo.host, move |forge| async move {
@@ -434,9 +529,21 @@ async fn merge_one(
     match pr.state {
         PrState::Merged => return Turn::Merged(Box::new(pr)),
         PrState::Closed => return Turn::Failed("it is closed".to_owned()),
-        PrState::Open | PrState::Draft => {}
+        PrState::Draft => return Turn::Failed("it is a draft".to_owned()),
+        PrState::Open => {}
     }
-    if at > 0 && pr.base.name != plan.base.as_ref() {
+    if pr.head.sha != pin.head {
+        return Turn::Failed(format!(
+            "its head moved to {} since you confirmed",
+            pr.head.sha.short()
+        ));
+    }
+    let base = pr.base.name.as_str();
+    if base != plan.base.as_ref() {
+        let below = at.checked_sub(1).map(|below| &plan.members[below].branch);
+        if below.is_none_or(|branch| branch.as_ref() != base) {
+            return Turn::Failed(format!("its base changed to {base}"));
+        }
         this.update(cx, |session, cx| {
             session.stack_progress(&plan.key, at, StepState::Retargeting, cx);
         })
@@ -449,14 +556,9 @@ async fn merge_one(
         })
         .ok();
     }
-    let head = if number == plan.key.number {
-        plan.head.clone()
-    } else {
-        pr.head.sha.clone()
-    };
     let options = MergeOptions {
         delete_branch: plan.delete_branch && pr.head_in_base_repo(),
-        ..MergeOptions::new(plan.method, head)
+        ..MergeOptions::new(plan.method, pin.head.clone())
     };
     match call(Op::Merge(options)).await {
         Ok(merged) if merged.state == PrState::Merged => Turn::Merged(Box::new(merged)),
@@ -470,4 +572,97 @@ enum Op {
     Read,
     Retarget(String),
     Merge(MergeOptions),
+}
+
+#[cfg(test)]
+mod tests {
+    use forge::model::{Sha, StackLink};
+
+    use super::*;
+    use crate::model::RepoRef;
+
+    fn pin(number: u64) -> StackPin {
+        StackPin {
+            number: PrNumber(number),
+            head: Sha::new(format!("{number}").repeat(20)),
+            branch: format!("b{number}").into(),
+        }
+    }
+
+    fn link(number: u64) -> StackLink {
+        StackLink {
+            number: PrNumber(number),
+            title: String::new(),
+            state: PrState::Open,
+            head: format!("b{number}"),
+            base: if number == 1 {
+                "main".to_owned()
+            } else {
+                format!("b{}", number - 1)
+            },
+            head_sha: Some(pin(number).head),
+        }
+    }
+
+    fn stack(links: Vec<StackLink>) -> Stack {
+        Stack {
+            source: StackSource::Native,
+            number: Some(774),
+            links,
+        }
+    }
+
+    #[test]
+    fn a_native_stack_merges_in_one_request_only_as_it_was_confirmed() {
+        let plan = Plan {
+            key: PrKey::new(RepoRef::new("github.com", "acme", "api"), PrNumber(2)),
+            forge: ForgeKind::GitHub,
+            method: MergeMethod::Squash,
+            delete_branch: false,
+            members: vec![pin(1), pin(2)],
+            base: "main".into(),
+        };
+        let why = |edit: fn(&mut Stack)| {
+            let mut read = stack(vec![link(1), link(2), link(3)]);
+            edit(&mut read);
+            stack_changed(&plan, &read)
+        };
+        assert_eq!(why(|_| {}), None, "the one above it does not count");
+        assert_eq!(
+            why(|s| s.source = StackSource::BaseBranch).as_deref(),
+            Some("the forge no longer has it in a stack")
+        );
+        assert_eq!(
+            why(|s| {
+                s.links.remove(0);
+            })
+            .as_deref(),
+            Some("its stack is now #2")
+        );
+        assert_eq!(
+            why(|s| s.links.retain(|l| l.number != PrNumber(2))).as_deref(),
+            Some("it is no longer in its stack")
+        );
+        assert_eq!(
+            why(|s| s.links[0].base = "release".to_owned()).as_deref(),
+            Some("the base of #1 changed to release")
+        );
+        assert_eq!(
+            why(|s| s.links[0].state = PrState::Draft).as_deref(),
+            Some("#1 is a draft")
+        );
+        assert_eq!(
+            why(|s| s.links[1].state = PrState::Closed).as_deref(),
+            Some("#2 is closed")
+        );
+        assert_eq!(why(|s| s.links[0].state = PrState::Merged), None);
+        assert_eq!(
+            why(|s| s.links[0].head_sha = Some(Sha::new("f00dfee0"))).as_deref(),
+            Some("the head of #1 moved to f00dfee since you confirmed")
+        );
+        assert_eq!(
+            why(|s| s.links[1].head_sha = None).as_deref(),
+            Some("the forge did not say the head of #2")
+        );
+    }
 }

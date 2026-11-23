@@ -1,7 +1,8 @@
 //! A stacked pull request's Conversation: the stack chip in the header and
 //! the stack it opens, and merging the stack from the merge box, on
 //! fixtures and on a fake forge (bottom up with retargets, a refusal
-//! midway, and a native stack in one request).
+//! midway, a native stack in one request, and each pull request held to
+//! the head, state and base it was confirmed at).
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use app::model::PrKey;
 use app::panels::PanelKind;
 use app::session::OpenMode;
 use app::stack_merge::StepState;
-use forge::model::{ForgeKind, PrNumber, PrState};
+use forge::model::{ForgeKind, PrNumber, PrState, Sha};
 use gpui::{SharedString, TestAppContext};
 
 use crate::harness::{
@@ -114,6 +115,16 @@ fn live_stack(
     scratch: &Scratch,
     native: bool,
 ) -> (ShellWindow, Arc<FakeForge>, PrKey) {
+    live_stack_with(cx, scratch, native, |_| {})
+}
+
+/// [`live_stack`] on a fake that `setup` changes before the app reads it.
+fn live_stack_with(
+    cx: &mut TestAppContext,
+    scratch: &Scratch,
+    native: bool,
+    setup: impl FnOnce(&FakeForge),
+) -> (ShellWindow, Arc<FakeForge>, PrKey) {
     let fixtures = Fixtures::load();
     let records: Vec<forge::model::PullRequest> = STACK
         .iter()
@@ -145,6 +156,7 @@ fn live_stack(
     if native {
         fake.use_native_stacks();
     }
+    setup(&fake);
     let services = fake_services(
         scratch,
         vec![fake.clone() as Arc<dyn forge::Forge>],
@@ -339,6 +351,11 @@ fn a_refused_merge_midway_stops_the_stack_and_names_it(cx: &mut TestAppContext) 
 fn a_native_stack_merges_in_one_request(cx: &mut TestAppContext) {
     let scratch = Scratch::new("stack-native");
     let (mut shell, fake, key) = live_stack(cx, &scratch, true);
+    reveal(&mut shell, "merge-box-stack");
+    assert!(
+        !shell.drawn("merge-box-stack-why"),
+        "every head is known, so nothing holds it back"
+    );
     merge_stack(&mut shell, &key);
 
     let sent = fake.retries();
@@ -361,4 +378,173 @@ fn a_native_stack_merges_in_one_request(cx: &mut TestAppContext) {
             .and_then(|open| open.stack.number)
     });
     assert_eq!(title, Some(774), "the popover names the forge's stack");
+}
+
+/// A head none of the fixtures has, as after a push.
+fn pushed() -> Sha {
+    Sha::new("f00dfee0".repeat(5))
+}
+
+/// The stack merge stopped at `number` because `why`, after sending only
+/// what starts with `sent`: the ones below it merged, the ones above not.
+fn assert_stopped(
+    shell: &mut ShellWindow,
+    fake: &FakeForge,
+    key: &PrKey,
+    sent: &[&str],
+    number: u64,
+    why: &str,
+) {
+    let lines = fake.retries();
+    assert_eq!(lines.len(), sent.len(), "{lines:?}");
+    for (line, start) in lines.iter().zip(sent) {
+        assert!(line.starts_with(start), "{lines:?}");
+    }
+    let steps = steps(shell, key);
+    let at = steps
+        .iter()
+        .position(|(n, _)| *n == number)
+        .expect("its step");
+    assert!(
+        steps[..at]
+            .iter()
+            .all(|(_, state)| *state == StepState::Merged),
+        "{steps:?}"
+    );
+    assert_eq!(steps[at], (number, StepState::Failed(why.into())));
+    assert!(
+        steps[at + 1..]
+            .iter()
+            .all(|(_, state)| *state == StepState::NotMerged),
+        "{steps:?}"
+    );
+    let notice = notice(shell, key);
+    assert!(
+        notice.starts_with(&format!("Stack merge stopped at #{number}: {why}; ")),
+        "{notice}"
+    );
+    assert_eq!(state(shell, key), PrState::Open);
+}
+
+#[gpui::test]
+fn a_head_pushed_below_since_the_confirmation_stops_the_stack(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-head-moved");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    fake.after_merge(38, 39, |pr| pr.head.sha = pushed());
+    merge_stack(&mut shell, &key);
+    assert_stopped(
+        &mut shell,
+        &fake,
+        &key,
+        &["merge 38 "],
+        39,
+        "its head moved to f00dfee since you confirmed",
+    );
+}
+
+#[gpui::test]
+fn a_draft_in_the_stack_stops_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-draft");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    fake.after_merge(38, 39, |pr| pr.state = PrState::Draft);
+    merge_stack(&mut shell, &key);
+    assert_stopped(&mut shell, &fake, &key, &["merge 38 "], 39, "it is a draft");
+}
+
+#[gpui::test]
+fn a_bottom_on_another_base_stops_the_stack_before_anything_merges(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-bottom-base");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    fake.edit_pull_request(38, |pr| "release".clone_into(&mut pr.base.name));
+    merge_stack(&mut shell, &key);
+    assert_stopped(
+        &mut shell,
+        &fake,
+        &key,
+        &[],
+        38,
+        "its base changed to release",
+    );
+    assert!(
+        notice(&mut shell, &key).ends_with("; nothing was merged"),
+        "{}",
+        notice(&mut shell, &key)
+    );
+}
+
+#[gpui::test]
+fn a_pull_request_pointed_elsewhere_stops_the_stack(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-repointed");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, false);
+    fake.after_merge(38, 39, |pr| "elsewhere".clone_into(&mut pr.base.name));
+    merge_stack(&mut shell, &key);
+    assert_stopped(
+        &mut shell,
+        &fake,
+        &key,
+        &["merge 38 "],
+        39,
+        "its base changed to elsewhere",
+    );
+}
+
+#[gpui::test]
+fn a_native_stack_that_changed_since_the_confirmation_is_not_sent(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-native-changed");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, true);
+    fake.edit_pull_request(39, |pr| pr.head.sha = pushed());
+    merge_stack(&mut shell, &key);
+
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+    let why = "the head of #39 moved to f00dfee since you confirmed";
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::NotMerged),
+            (39, StepState::NotMerged),
+            (40, StepState::Failed(why.into())),
+        ]
+    );
+    assert_eq!(
+        notice(&mut shell, &key),
+        format!("Stack merge stopped at #40: {why}; nothing was merged")
+    );
+    assert_eq!(state(&mut shell, &key), PrState::Open);
+}
+
+#[gpui::test]
+fn a_stack_with_a_head_not_known_cannot_merge(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-head-unknown");
+    let (mut shell, fake, _key) =
+        live_stack_with(cx, &scratch, true, |fake| fake.hide_stack_heads());
+    reveal(&mut shell, "merge-box-stack");
+    assert!(shell.drawn("merge-box-stack-why"), "it says why");
+    shell.click_element(SharedString::from("merge-box-merge-stack"));
+    assert!(
+        !shell.drawn("merge-box-confirm-card"),
+        "it does not ask to merge without the heads"
+    );
+    assert!(fake.retries().is_empty(), "{:?}", fake.retries());
+}
+
+#[gpui::test]
+fn a_native_stack_shows_merged_only_what_the_forge_merged(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-native-partial");
+    let (mut shell, fake, key) = live_stack(cx, &scratch, true);
+    fake.refuse_merge(39, "lost");
+    merge_stack(&mut shell, &key);
+
+    let why = "the forge has not merged it";
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::Merged),
+            (39, StepState::Failed(why.into())),
+            (40, StepState::Merged),
+        ]
+    );
+    assert_eq!(
+        notice(&mut shell, &key),
+        format!("Stack merge stopped at #39: {why}; #38 and #40 merged")
+    );
 }

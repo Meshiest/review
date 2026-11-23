@@ -259,7 +259,7 @@ the notes below the table.
 | Retry job | yes [G7] | yes [L7] | yes [F8] (v17): API re-run of a job or a run |
 | Inbox: review requested of me, authored by me | yes [G8] | yes [L8] | yes [F9] |
 | Native stacks | yes [G9] | partial [L9]: field exists, not confirmed on a real stack | no: use the base-branch rule |
-| Merge a stack, bottom up | yes [G9]: one asynchronous merge up to the chosen pull request, per docs (not tried live) | by the app [L9]: merge, retarget the next onto the trunk, merge it, stopping at the first failure | by the app, as on GitLab |
+| Merge a stack, bottom up | yes [G9]: one asynchronous merge up to the chosen pull request, per docs (not tried live), sent only while the stack read again is the one confirmed (same pull requests, open, at the heads confirmed); each is read after it and shows merged only if it is | by the app [L9]: merge, retarget the next onto the trunk, merge it, stopping at the first failure; each merges at the head confirmed and stops the merge if its head moved, it is a draft or its base is no longer the branch below or the trunk | by the app, as on GitLab |
 | Change the base branch | yes (`updatePullRequest`, per schema) | yes (`target_branch`, per docs) | yes (`base`, per spec) |
 | Apply a suggestion through the forge (not the default, see above) | no | yes [L4] | no |
 | Mergeability with blockers, allowed merge methods | yes [G10] | yes [L10] | partial [F10]: `mergeable` plus reviews, and the protection rule when readable; no "computing" state |

@@ -2639,6 +2639,7 @@ mod tests {
             state: forge::model::PrState::Open,
             head: format!("b{n}").into(),
             base: format!("b{}", n - 1).into(),
+            head_sha: None,
         };
         // Bottom first: 1 sits on the trunk, 3 is the top.
         let stack = Stack {

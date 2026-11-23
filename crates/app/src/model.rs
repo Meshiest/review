@@ -503,6 +503,9 @@ pub struct StackMember {
     pub head: SharedString,
     /// Its base: the branch of the member below it, or the trunk.
     pub base: SharedString,
+    /// Its head commit, where the stack read gave it; a stack merge lands
+    /// exactly it.
+    pub head_sha: Option<forge::model::Sha>,
 }
 
 /// A stack, bottom (on the trunk) first, and the branch the bottom merges into.
@@ -542,6 +545,7 @@ impl Stack {
                     title: link.title.clone().into(),
                     head: link.head.clone().into(),
                     base: link.base.clone().into(),
+                    head_sha: link.head_sha.clone(),
                 }
             })
             .collect();

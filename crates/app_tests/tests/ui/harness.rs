@@ -877,7 +877,19 @@ pub struct FakeForge {
     refusals: Mutex<std::collections::HashMap<u64, String>>,
     /// Stacks are the forge's own, merged in one request as GitHub's are.
     native_stacks: AtomicBool,
+    /// Edits made once a merge lands, as someone else's push or retarget
+    /// in the meantime would: the merged number, the one edited, the edit.
+    after_merges: Mutex<Vec<AfterMerge>>,
+    /// Stack reads leave out each pull request's head commit, as an older
+    /// answer does.
+    stack_heads_hidden: AtomicBool,
 }
+
+type AfterMerge = (
+    u64,
+    u64,
+    Box<dyn FnOnce(&mut forge::model::PullRequest) + Send>,
+);
 
 /// The accounts a [`FakeForge`] lists as collaborators. It refuses to ask
 /// `ghost` for a review.
@@ -928,10 +940,42 @@ impl FakeForge {
             ci_state_reads: Mutex::default(),
             refusals: Mutex::default(),
             native_stacks: AtomicBool::new(false),
+            after_merges: Mutex::default(),
+            stack_heads_hidden: AtomicBool::new(false),
         })
     }
 
-    /// From now on a merge of `number` is refused with `reason`.
+    /// From now on stack reads do not say any pull request's head commit.
+    pub fn hide_stack_heads(&self) {
+        self.stack_heads_hidden.store(true, Ordering::SeqCst);
+    }
+
+    /// Pull request `number` changed by `edit` now, wherever it is held.
+    pub fn edit_pull_request(
+        &self,
+        number: u64,
+        edit: impl FnOnce(&mut forge::model::PullRequest),
+    ) {
+        self.edit_number(forge::model::PrNumber(number), edit)
+            .expect("a pull request the fake holds");
+    }
+
+    /// Once a merge of `merged` lands, pull request `number` is changed by
+    /// `edit`, before anything else reads it.
+    pub fn after_merge(
+        &self,
+        merged: u64,
+        number: u64,
+        edit: impl FnOnce(&mut forge::model::PullRequest) + Send + 'static,
+    ) {
+        self.after_merges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((merged, number, Box::new(edit)));
+    }
+
+    /// From now on a merge of `number` is refused with `reason`; a stack
+    /// merge leaves it open but answers merged.
     pub fn refuse_merge(&self, number: u64, reason: &str) {
         self.refusals
             .lock()
@@ -1253,6 +1297,11 @@ impl forge::Forge for FakeForge {
             stack.source = forge::model::StackSource::Native;
             stack.number = Some(774);
         }
+        if self.stack_heads_hidden.load(Ordering::SeqCst) {
+            for link in &mut stack.links {
+                link.head_sha = None;
+            }
+        }
         Ok(stack)
     }
 
@@ -1375,7 +1424,20 @@ impl forge::Forge for FakeForge {
                 message: reason,
             });
         }
-        self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)
+        let merged = self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)?;
+        let due: Vec<AfterMerge> = {
+            let mut hooks = self
+                .after_merges
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (due, keep) = hooks.drain(..).partition(|(after, ..)| *after == number.0);
+            *hooks = keep;
+            due
+        };
+        for (_, other, edit) in due {
+            self.edit_number(forge::model::PrNumber(other), edit)?;
+        }
+        Ok(merged)
     }
 
     async fn merge_stack(
@@ -1397,7 +1459,17 @@ impl forge::Forge for FakeForge {
         };
         let stack = forge::stack_by_base_branch(target, &all);
         let upto = stack.position_of(number).unwrap_or_default();
+        // A refused one stays open though the answer says merged, as
+        // after the forge lost one of them.
+        let refusals = self
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         for link in &stack.links[..=upto] {
+            if refusals.contains_key(&link.number.0) {
+                continue;
+            }
             self.edit_number(link.number, |pr| {
                 pr.state = forge::model::PrState::Merged;
             })?;

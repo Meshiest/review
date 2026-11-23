@@ -322,7 +322,7 @@ impl Footer<'_> {
         let c = &t.colors;
         let disabled = facts.stack_merge_disabled();
         let able = disabled.is_none();
-        let count = stack.numbers.len();
+        let count = stack.lines.len();
         let label = match (&facts.busy, facts.method) {
             (Some(Action::MergeStack { .. }), _) => "Merging stack...".to_owned(),
             (_, Some(method)) => stack_label(method, count),
@@ -372,9 +372,12 @@ impl Footer<'_> {
         } else {
             "Merge as a stack"
         };
-        let why = disabled
-            .filter(|_| facts.busy.is_none())
-            .map(|why| div().text_color(c.text_muted).child(why));
+        let why = disabled.filter(|_| facts.busy.is_none()).map(|why| {
+            div()
+                .debug_selector(|| "merge-box-stack-why".into())
+                .text_color(c.text_muted)
+                .child(why)
+        });
         Some(
             v_flex()
                 .debug_selector(|| "merge-box-stack".into())

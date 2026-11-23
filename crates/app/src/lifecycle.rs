@@ -55,15 +55,13 @@ pub enum Action {
     },
     CancelAutoMerge,
     /// Merges the stack from the bottom up to this pull request:
-    /// `numbers` bottom first, ending with it, into `base`. `head` is this
-    /// one's head as above; the ones below merge at the heads the forge
-    /// reads when their turn comes. `native` merges them in one request
-    /// where the forge can ([`Capabilities::stack_merge`]).
+    /// `members` bottom first, ending with it, into `base`, each at the
+    /// head it was confirmed at, as above. `native` merges them in one
+    /// request where the forge can ([`Capabilities::stack_merge`]).
     MergeStack {
         method: MergeMethod,
         delete_branch: bool,
-        head: Sha,
-        numbers: Vec<PrNumber>,
+        members: Vec<StackPin>,
         base: SharedString,
         native: bool,
     },
@@ -71,6 +69,16 @@ pub enum Action {
     Reopen,
     /// `true` converts to draft, `false` marks it ready.
     SetDraft(bool),
+}
+
+/// One pull request of a stack merge as it was confirmed: the head commit
+/// it must still be at when its turn comes, and its head branch, which the
+/// one above must still sit on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackPin {
+    pub number: PrNumber,
+    pub head: Sha,
+    pub branch: SharedString,
 }
 
 impl Action {
@@ -102,9 +110,8 @@ impl Action {
     #[must_use]
     pub fn head(&self) -> Option<&Sha> {
         match self {
-            Self::Merge { head, .. }
-            | Self::AutoMerge { head, .. }
-            | Self::MergeStack { head, .. } => Some(head),
+            Self::Merge { head, .. } | Self::AutoMerge { head, .. } => Some(head),
+            Self::MergeStack { members, .. } => members.last().map(|pin| &pin.head),
             _ => None,
         }
     }
@@ -151,27 +158,27 @@ impl Action {
             Self::MergeStack {
                 method,
                 delete_branch,
-                head,
-                numbers,
+                members,
                 base,
                 ..
             } => {
                 let sigil = forge.sigil();
-                let list: Vec<String> = numbers.iter().map(|n| format!("{sigil}{n}")).collect();
+                let list: Vec<String> = members
+                    .iter()
+                    .map(|pin| format!("{sigil}{} at {}", pin.number, pin.head.short()))
+                    .collect();
                 let branches = if *delete_branch {
                     ", then delete their branches"
                 } else {
                     ""
                 };
                 format!(
-                    "Merge the stack of {} into {base} from the bottom up ({}) in {}/{} on {}, {sigil}{} at {}, {}{branches}?",
-                    numbers.len(),
+                    "Merge the stack of {} into {base} from the bottom up ({}) in {}/{} on {}, {}{branches}?",
+                    members.len(),
                     and_list(&list),
                     key.repo.owner,
                     key.repo.name,
                     key.repo.host,
-                    key.number,
-                    head.short(),
                     stack_method_phrase(*method)
                 )
             }
@@ -685,11 +692,19 @@ mod tests {
     #[test]
     fn a_stack_merge_asks_first_naming_the_stack_bottom_up() {
         let key = PrKey::new(RepoRef::new("github.com", "acme", "api"), PrNumber(40));
+        let pin = |number: u64, head: &str| StackPin {
+            number: PrNumber(number),
+            head: Sha::new(head),
+            branch: format!("feature-{number}").into(),
+        };
         let merge = Action::MergeStack {
             method: MergeMethod::Squash,
             delete_branch: true,
-            head: Sha::new("abc1234def5678"),
-            numbers: vec![PrNumber(38), PrNumber(39), PrNumber(40)],
+            members: vec![
+                pin(38, "1111111aaaa"),
+                pin(39, "2222222bbbb"),
+                pin(40, "abc1234def5678"),
+            ],
             base: "main".into(),
             native: false,
         };
@@ -697,7 +712,7 @@ mod tests {
         assert_eq!(merge.head(), Some(&Sha::new("abc1234def5678")));
         assert_eq!(
             merge.question(&key, ForgeKind::GitHub),
-            "Merge the stack of 3 into main from the bottom up (#38, #39 and #40) in acme/api on github.com, #40 at abc1234, each as one squashed commit, then delete their branches?"
+            "Merge the stack of 3 into main from the bottom up (#38 at 1111111, #39 at 2222222 and #40 at abc1234) in acme/api on github.com, each as one squashed commit, then delete their branches?"
         );
         assert_eq!(
             stack_label(MergeMethod::Squash, 3),

@@ -23,7 +23,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use theme::Theme;
 
-use crate::lifecycle::{Action, Load, blocker_label, method_label, supported};
+use crate::lifecycle::{Action, Load, StackPin, blocker_label, method_label, supported};
 use crate::model::{PrKey, PrNumber};
 use crate::palette::Item;
 use crate::panels::PanelKind;
@@ -544,9 +544,19 @@ pub(crate) struct Facts {
 /// bottom up to the one open, and the branch they merge into.
 #[derive(Clone, Debug)]
 pub(crate) struct StackFacts {
-    pub numbers: Vec<PrNumber>,
+    pub lines: Vec<StackLine>,
     pub base: SharedString,
     pub native: bool,
+}
+
+/// One pull request a stack merge takes.
+#[derive(Clone, Debug)]
+pub(crate) struct StackLine {
+    pub number: PrNumber,
+    /// The head commit it merges at: the one on screen for the open pull
+    /// request, the stack read's for the ones below; `None` where unknown.
+    pub head: Option<Sha>,
+    pub branch: SharedString,
 }
 
 impl StackFacts {
@@ -554,9 +564,17 @@ impl StackFacts {
         let stack = &open.stack;
         let at = stack.position(&open.key).filter(|&at| at > 0)?;
         Some(Self {
-            numbers: stack.members[..=at]
+            lines: stack.members[..=at]
                 .iter()
-                .map(|member| member.key.number)
+                .map(|member| StackLine {
+                    number: member.key.number,
+                    head: if member.key == open.key {
+                        open.merge_head()
+                    } else {
+                        member.head_sha.clone()
+                    },
+                    branch: member.head.clone(),
+                })
                 .collect(),
             base: stack.base.clone(),
             native: stack.native,
@@ -566,7 +584,30 @@ impl StackFacts {
     /// How many pull requests below this one merge with it.
     #[must_use]
     pub fn below(&self) -> usize {
-        self.numbers.len() - 1
+        self.lines.len() - 1
+    }
+
+    /// The bottom-most pull request below this one whose head is unknown.
+    fn unknown_head(&self) -> Option<PrNumber> {
+        let (_, below) = self.lines.split_last()?;
+        below
+            .iter()
+            .find(|line| line.head.is_none())
+            .map(|line| line.number)
+    }
+
+    /// Every line at its head; `None` while one is unknown.
+    fn pins(&self) -> Option<Vec<StackPin>> {
+        self.lines
+            .iter()
+            .map(|line| {
+                Some(StackPin {
+                    number: line.number,
+                    head: line.head.clone()?,
+                    branch: line.branch.clone(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -683,17 +724,17 @@ impl Facts {
     }
 
     /// The stack merge the stack button asks for: the chosen method, from
-    /// the bottom up to this pull request at the head on screen. A forge
-    /// that merges a native stack in one request deletes branches by its
-    /// own setting, so none is asked for then.
+    /// the bottom up to this pull request, each at the head its stack read
+    /// gave and this one at the head on screen. A forge that merges a
+    /// native stack in one request deletes branches by its own setting, so
+    /// none is asked for then. `None` while a head is unknown.
     pub(crate) fn stack_merge_action(&self) -> Option<Action> {
         let stack = self.stack.as_ref()?;
         let one_request = stack.native && self.caps.stack_merge;
         Some(Action::MergeStack {
             method: self.method?,
             delete_branch: self.delete_branch && self.head_in_base && !one_request,
-            head: self.head.clone()?,
-            numbers: stack.numbers.clone(),
+            members: stack.pins()?,
             base: stack.base.clone(),
             native: stack.native,
         })
@@ -704,6 +745,13 @@ impl Facts {
         self.stack_merge_action()
             .and_then(|action| self.unsupported(&action))
             .or_else(|| self.merge_disabled())
+            .or_else(|| {
+                let number = self.stack.as_ref()?.unknown_head()?;
+                Some(format!(
+                    "The head of {}{number} is not known, so the stack cannot merge at it",
+                    self.forge.sigil()
+                ))
+            })
     }
 
     /// The draft, close and reopen actions its state allows.
