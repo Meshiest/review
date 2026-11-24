@@ -278,3 +278,51 @@ fn the_focus_is_saved_in_the_settings(first: &mut TestAppContext, next: &mut Tes
     assert!(restarted.drawn("repos-row-gitlab.com/acme/web"));
     assert!(!restarted.drawn("repos-row-github.com/acme/api"));
 }
+
+#[gpui::test]
+fn the_inbox_tab_counts_what_its_sections_list(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    let (session, sidebar) = (shell.session(), shell.sidebar());
+    // Each pull request of `repo` the sections list, once.
+    let listed = |shell: &mut ShellWindow, repo: &str| {
+        shell.update(|_, cx| {
+            let inbox = &session.read(cx).inbox;
+            let mut prs: Vec<usize> = inbox
+                .sections
+                .iter()
+                .flat_map(|section| section.items.iter().copied())
+                .filter(|&ix| app::inbox::repo_id(&inbox.prs[ix].key.repo) == repo)
+                .collect();
+            prs.sort_unstable();
+            prs.dedup();
+            prs.len()
+        })
+    };
+    let note = |shell: &mut ShellWindow| shell.update(|_, cx| sidebar.read(cx).inbox_shown(cx));
+
+    let focus = vec![
+        "forgejo.example.com/cora".to_owned(),
+        "github.com/acme".to_owned(),
+    ];
+    shell.update(|_, cx| orgs::set(focus, cx));
+    shell.settle();
+    let both = note(&mut shell);
+    assert!(shell.drawn(&format!("section-note-Inbox:{both} open")));
+    let api = listed(&mut shell, "github.com/acme/api");
+    let review = listed(&mut shell, "forgejo.example.com/cora/review");
+    assert!(api > 0 && review > 0, "the fixtures list both");
+    assert_eq!(both, api + review, "the focused orgs' alone");
+
+    shell.update(|_, cx| {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_repo_hidden("github.com/acme/api", true, cx)
+        });
+    });
+    shell.settle();
+    assert_eq!(
+        note(&mut shell),
+        both - api,
+        "a hidden repository's are left out"
+    );
+    assert!(shell.drawn(&format!("section-note-Inbox:{} open", both - api)));
+}

@@ -1611,6 +1611,28 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// How many pull requests the sections list, each once: those of the
+    /// focused orgs, outside hidden repositories, less the drafts a
+    /// section hides. The filter box does not change it.
+    #[must_use]
+    pub fn inbox_shown(&self, cx: &App) -> usize {
+        let inbox = &self.session.read(cx).inbox;
+        let hidden = Self::hidden(cx);
+        let focus = Focus::current(cx);
+        let mut shown = HashSet::new();
+        for (ix, spec) in inbox.sections.iter().enumerate() {
+            let hide_drafts = self.section_hides_drafts(ix);
+            shown.extend(spec.items.iter().copied().filter(|&pr| {
+                inbox.prs.get(pr).is_some_and(|pr| {
+                    !hidden.is_hidden(&repo_id(&pr.key.repo))
+                        && focus.shows(&pr.key.repo)
+                        && !(hide_drafts && pr.state == PrState::Draft)
+                })
+            }));
+        }
+        shown.len()
+    }
+
     /// What a section's header says after its name: how many it holds, and
     /// what display-only hiding leaves out.
     #[must_use]

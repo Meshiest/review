@@ -1240,8 +1240,10 @@ impl Panel for SectionPanel {
             })
             .child(tab_label(div()).child(self.section.name()))
             .when(!note.is_empty(), |el| {
+                let said = note.clone();
                 el.child(
                     div()
+                        .debug_selector(move || format!("section-note-{name}:{said}"))
                         .flex_none()
                         .mono(&t)
                         .tiny(&t)
