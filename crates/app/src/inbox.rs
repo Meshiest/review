@@ -72,8 +72,6 @@ pub const PR_ROW: f32 = 2.0 * ROW_PAD + TITLE_LINE + 2.0 * META_LINE + 2.0 * LIN
 pub(crate) const GROUP_ROW: f32 = 26.0;
 /// How small a drag may make an open section: its header and a row.
 pub const SECTION_MIN: f32 = ROW + PR_ROW;
-/// How small dragging a handle makes a section: its header and two rows.
-pub const DRAG_MIN: f32 = ROW + 2.0 * PR_ROW;
 /// The indent of a row under a repository group or a stack.
 pub(crate) const GROUP_INDENT: f32 = 14.0;
 
@@ -330,9 +328,9 @@ fn last_open(wants: &[Want]) -> Option<usize> {
     wants.iter().rposition(|w| !w.collapsed)
 }
 
-/// The height of each section in `avail`. A folded one is its header, and
-/// the last open one takes whatever the others leave, so the open sections
-/// fill the panel.
+/// The height of each section in `avail`. A folded one is its header, an
+/// open one above the last is never taller than its rows, and the last open
+/// one takes whatever the others leave, so the open sections fill the panel.
 ///
 /// Once a handle was dragged each open section above the last is its share
 /// of the space the folded ones leave (a section without one asks for its
@@ -346,6 +344,12 @@ pub(crate) fn allot(avail: f32, wants: &[Want]) -> Vec<f32> {
     } else {
         allot_top_down(avail, wants)
     };
+    // Room a section's rows leave empty goes to the last open one.
+    for (ix, want) in wants.iter().enumerate() {
+        if !want.collapsed && Some(ix) != last_open(wants) {
+            heights[ix] = heights[ix].min(want.content);
+        }
+    }
     if let Some(last) = last_open(wants) {
         let used: f32 = heights.iter().sum();
         heights[last] += (avail - used).max(0.0);
@@ -938,7 +942,7 @@ impl Sidebar {
     }
 
     /// The handle under section `ix` was dragged so that it would be `size`
-    /// tall, not under about two rows. Shrinking gives the space to the next
+    /// tall, not under a row. Shrinking gives the space to the next
     /// open section; growing takes from the open sections after it, down to
     /// their least; folded ones are skipped. The last open section has no
     /// handle: it fills what the others leave. Every open section's share is
@@ -961,7 +965,7 @@ impl Sidebar {
                 .lists
                 .get(n)
                 .map_or(0.0, |list| list.read(cx).tops.total());
-            DRAG_MIN.min(ROW + rows).min(heights[n])
+            SECTION_MIN.min(ROW + rows).min(heights[n])
         };
         let used: f32 = (0..count)
             .filter(|&n| !sections[n].collapsed)
@@ -2234,7 +2238,7 @@ pub fn demo_sections(cx: &mut App) {
             .await;
         cx.update(|cx| {
             sidebar.update(cx, |sidebar, cx| {
-                sidebar.resize_section(2, DRAG_MIN, cx);
+                sidebar.resize_section(2, ROW + 2.0 * PR_ROW, cx);
             });
         });
     })
@@ -2609,6 +2613,33 @@ mod tests {
         assert_eq!(
             allot(600.0, &[open(0.25), open(0.5), open(0.25)]),
             [150.0, 300.0, 150.0]
+        );
+    }
+
+    #[test]
+    fn a_section_is_never_taller_than_its_rows_above_the_last() {
+        let open = |share, content| Want {
+            collapsed: false,
+            share,
+            content,
+        };
+        // Empty sections are their headers; the last open one fills.
+        assert_eq!(
+            allot(
+                600.0,
+                &[open(Some(0.3), ROW), open(Some(0.3), ROW), open(None, ROW)]
+            ),
+            [ROW, ROW, 600.0 - 2.0 * ROW]
+        );
+        // A share bigger than the rows gives the rest to the last.
+        assert_eq!(
+            allot(600.0, &[open(Some(0.5), 100.0), open(Some(0.5), 1000.0)]),
+            [100.0, 500.0]
+        );
+        // The last open one fills even with no rows.
+        assert_eq!(
+            allot(600.0, &[open(Some(0.5), 1000.0), open(Some(0.5), ROW)]),
+            [300.0, 300.0]
         );
     }
 

@@ -474,19 +474,17 @@ fn inner_sections_keep_their_shares_through_outer_resizes(cx: &mut TestAppContex
         "and the heights: {before:?} -> {grown:?}"
     );
 
-    // The inner handle moves the boundary: what the first gives, the next
-    // open one takes, and the sections still fill the panel.
+    // The inner handle moves the boundary: what the first gives, the open
+    // ones under it take, and the sections still fill the panel.
     let first = block(&mut shell, 0);
     let grip = point(first.center().x, first.bottom() - px(2.0));
     shell.drag(grip, point(grip.x, grip.y - px(10.0)));
     let up = heights(&mut shell);
     assert!(up[0] < grown[0] - 5.0, "{grown:?} -> {up:?}");
-    let next = (1..up.len())
-        .find(|&ix| grown[ix] > 28.0)
-        .expect("an open section under the first");
+    let under: f32 = (1..up.len()).map(|ix| up[ix] - grown[ix]).sum();
     assert!(
-        (up[next] - grown[next] - (grown[0] - up[0])).abs() < 2.0,
-        "the next takes it: {grown:?} -> {up:?}"
+        (under - (grown[0] - up[0])).abs() < 2.0,
+        "the open ones under it take it: {grown:?} -> {up:?}"
     );
     assert!((up.iter().sum::<f32>() - total).abs() < 2.0);
     let first = block(&mut shell, 0);
@@ -494,7 +492,7 @@ fn inner_sections_keep_their_shares_through_outer_resizes(cx: &mut TestAppContex
     shell.drag(grip, point(grip.x, grip.y + px(20.0)));
     let down = heights(&mut shell);
     assert!(down[0] > up[0] + 5.0, "{up:?} -> {down:?}");
-    assert!(down[0] >= app::inbox::DRAG_MIN - 1.0, "not under two rows");
+    assert!(down[0] >= app::inbox::SECTION_MIN - 1.0, "not under a row");
 }
 
 #[gpui::test]
@@ -542,7 +540,7 @@ fn drag_handle(shell: &mut ShellWindow, ix: usize, dy: f32) {
     shell.drag(grip, point(grip.x, grip.y + px(dy)));
 }
 
-const LEAST: f32 = app::inbox::DRAG_MIN;
+const LEAST: f32 = app::inbox::SECTION_MIN;
 
 #[gpui::test]
 fn the_boundary_between_open_sections_moves_beside_folded_ones(cx: &mut TestAppContext) {
@@ -571,7 +569,8 @@ fn the_boundary_between_open_sections_moves_beside_folded_ones(cx: &mut TestAppC
     drag_handle(&mut shell, 3, -40.0);
     assert!(near(&heights(&mut shell), &first), "nothing to drag");
 
-    // Neither goes under about two rows, however far it is dragged.
+    // Neither goes under a row, however far it is dragged, and the first
+    // grows no taller than its rows.
     drag_handle(&mut shell, 0, -2000.0);
     let least = heights(&mut shell);
     assert!(
@@ -580,7 +579,10 @@ fn the_boundary_between_open_sections_moves_beside_folded_ones(cx: &mut TestAppC
     );
     drag_handle(&mut shell, 0, 2000.0);
     let most = heights(&mut shell);
-    assert!((most[3] - LEAST).abs() < 2.0 && filled(&most), "{most:?}");
+    assert!(
+        most[0] > least[0] + 30.0 && most[3] >= LEAST - 2.0 && filled(&most),
+        "{most:?}"
+    );
 
     // And back: growing the last takes from the first.
     drag_handle(&mut shell, 0, -40.0);
@@ -798,5 +800,30 @@ fn a_pull_request_row_has_three_lines_in_the_height_the_list_counts(cx: &mut Tes
     assert!(
         review.bottom() <= row.bottom() && lines.right() <= row.right(),
         "nothing spills out of the row"
+    );
+}
+
+#[gpui::test]
+fn a_handle_drags_a_section_down_to_a_row_and_empty_ones_are_headers(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    shell.resize(1440.0, 1000.0);
+    let start = heights(&mut shell);
+    assert!(start[0] > LEAST + 40.0, "room to shrink: {start:?}");
+    drag_handle(&mut shell, 0, -300.0);
+    let up = heights(&mut shell);
+    assert!(
+        (up[0] - LEAST).abs() < 1.0,
+        "down to its header and a row: {up:?}"
+    );
+
+    // Sections whose rows the filter hides are their headers, the last
+    // open one taking the room.
+    shell.click("repo-filter");
+    shell.type_text("no-such-repository");
+    let empty = heights(&mut shell);
+    let tall: Vec<usize> = (0..empty.len()).filter(|&ix| empty[ix] > 29.0).collect();
+    assert!(
+        tall.len() == 1 && empty[tall[0]] > 200.0,
+        "headers, and the last open one fills: {empty:?}"
     );
 }
