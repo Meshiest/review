@@ -107,7 +107,13 @@ pub(super) async fn mergeability(
     repo: &RepoRef,
     number: PrNumber,
 ) -> Result<Mergeability> {
-    let status: RestMergeStatus = gitlab.rest_get(&mr_path(repo, number)).await?;
+    // Asks GitLab to check an unchecked merge request again (a retarget
+    // leaves it unchecked); until it has, the answer reads computing.
+    let url = gitlab.rest_url(
+        &mr_path(repo, number),
+        &[("with_merge_status_recheck", "true")],
+    )?;
+    let status: RestMergeStatus = gitlab.http.get_json(url).await?;
     Ok(status.into_mergeability())
 }
 

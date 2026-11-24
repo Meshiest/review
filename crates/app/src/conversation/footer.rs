@@ -433,9 +433,10 @@ impl Footer<'_> {
         let rows = progress.steps.iter().map(|step| {
             let (icon, color) = match &step.state {
                 StepState::Waiting => (IconName::Circle, c.text_faint),
-                StepState::Retargeting | StepState::Merging | StepState::Queued => {
-                    (IconName::CircleDashed, c.warn)
-                }
+                StepState::Retargeting
+                | StepState::Checking
+                | StepState::Merging
+                | StepState::Queued => (IconName::CircleDashed, c.warn),
                 StepState::Merged => (IconName::CircleCheck, c.accent_fg),
                 StepState::Failed(_) => (IconName::CircleX, c.danger),
                 StepState::NotMerged => (IconName::CircleMinus, c.text_muted),

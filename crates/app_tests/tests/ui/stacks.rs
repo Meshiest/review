@@ -1,6 +1,7 @@
 //! A stacked pull request's Conversation: the stack chip in the header and
 //! the stack it opens, and merging the stack from the merge box, on
-//! fixtures and on a fake forge (bottom up with retargets, a refusal
+//! fixtures and on a fake forge (bottom up with retargets, each next one
+//! waiting for the forge to check it and to land the merge, a refusal
 //! midway, a native stack in one request with each line merged as the
 //! forge lands it, each pull request held to the head, state and base it
 //! was confirmed at, a conflict below the open one holding the stack back,
@@ -323,6 +324,83 @@ fn the_stack_merges_from_the_bottom_up_retargeting_each_next_one(cx: &mut TestAp
         ],
         "the inbox rows show it; #41 above stays open"
     );
+}
+
+/// The log with each run of the same entry kept once.
+fn runs(log: Vec<String>) -> Vec<String> {
+    let mut log = log;
+    log.dedup();
+    log
+}
+
+#[gpui::test]
+fn each_next_one_waits_for_the_forge_to_check_it_and_to_merge_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("stack-settle");
+    let (mut shell, fake, key) = live_stack_with(cx, &scratch, false, |fake| {
+        fake.recheck_after_merge(3);
+        fake.merge_in_background(2);
+    });
+    reveal(&mut shell, "merge-box-stack");
+    shell.click_element(SharedString::from("merge-box-merge-stack"));
+    shell.click_element(SharedString::from("merge-box-confirm"));
+    // The polls wait on the clock: move it on until the merge ends, noting
+    // each pull request seen waiting for the forge's check.
+    let mut checking = Vec::new();
+    for _ in 0..200 {
+        for (n, state) in steps(&mut shell, &key) {
+            if state == StepState::Checking && !checking.contains(&n) {
+                checking.push(n);
+            }
+        }
+        let progress = steps(&mut shell, &key);
+        if !progress.is_empty()
+            && progress
+                .iter()
+                .all(|(_, state)| matches!(state, StepState::Merged | StepState::Failed(_)))
+        {
+            break;
+        }
+        shell.advance(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(checking, [39, 40], "the line says so while it waits");
+
+    let head = |n: u64| {
+        Fixtures::load()
+            .inbox
+            .prs
+            .iter()
+            .find(|pr| pr.key.number == PrNumber(n))
+            .map(|pr| pr.sha.to_string())
+            .expect("a stack fixture")
+    };
+    let log = runs(fake.retries());
+    let at = |entry: &str| {
+        log.iter()
+            .position(|e| e == entry)
+            .unwrap_or_else(|| panic!("{entry} in {log:?}"))
+    };
+    for (below, n) in [(38, 39), (39, 40)] {
+        let merge = at(&format!("merge {n} Squash delete=false at {}", head(n)));
+        assert!(
+            at(&format!("landed {below}")) < at(&format!("base {n} main")),
+            "{n} is retargeted once {below} landed: {log:?}"
+        );
+        assert!(
+            at(&format!("base {n} main")) < at(&format!("check {n}"))
+                && at(&format!("check {n}")) < merge,
+            "and merged once the forge checked it: {log:?}"
+        );
+    }
+    assert_eq!(
+        steps(&mut shell, &key),
+        [
+            (38, StepState::Merged),
+            (39, StepState::Merged),
+            (40, StepState::Merged),
+        ]
+    );
+    assert_eq!(notice(&mut shell, &key), "Merged the stack of 3 into main");
 }
 
 #[gpui::test]

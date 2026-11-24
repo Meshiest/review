@@ -10,19 +10,24 @@
 //! branch below (or already the trunk); it is retargeted onto the trunk
 //! when its base is still the branch below (GitHub, GitLab and Forgejo
 //! usually retarget it themselves when the one below merges), then merged
-//! with the chosen method. The first refusal stops it, naming the pull
-//! request and the reason; the ones merged before it stay merged.
+//! with the chosen method once the forge has checked whether it can merge
+//! (GitLab checks again after each retarget and each merge below; the
+//! pipeline is not waited for), and watched until the forge says it
+//! merged. The first refusal stops it, naming the pull request and the
+//! reason; the ones merged before it stay merged.
 
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use forge::model::{ForgeKind, MergeMethod, MergeOptions, PrState, Stack, StackMerge, StackSource};
+use forge::model::{
+    ForgeKind, MergeMethod, MergeOptions, Mergeability, PrState, Stack, StackMerge, StackSource,
+};
 use futures::future::{self, Either};
 use gpui::{AsyncApp, Context, SharedString, WeakEntity};
 
 use crate::ci;
-use crate::lifecycle::{Action, Notice, StackPin, and_list};
+use crate::lifecycle::{Action, Notice, StackPin, and_list, blocker_label};
 use crate::model::{PrKey, PrNumber, PullRequest};
 use crate::services::Services;
 use crate::session::Session;
@@ -33,6 +38,8 @@ pub enum StepState {
     Waiting,
     /// Its base is moved onto the trunk.
     Retargeting,
+    /// The forge is checking whether it can merge.
+    Checking,
     Merging,
     Merged,
     /// In the base branch's merge queue.
@@ -49,6 +56,7 @@ impl StepState {
         match self {
             Self::Waiting => "Waiting".into(),
             Self::Retargeting => "Retargeting".into(),
+            Self::Checking => "Waiting for the forge to check it".into(),
             Self::Merging => "Merging".into(),
             Self::Merged => "Merged".into(),
             Self::Queued => "Queued to merge".into(),
@@ -93,7 +101,10 @@ impl StackProgress {
         self.steps.iter().any(|step| {
             matches!(
                 step.state,
-                StepState::Waiting | StepState::Retargeting | StepState::Merging
+                StepState::Waiting
+                    | StepState::Retargeting
+                    | StepState::Checking
+                    | StepState::Merging
             )
         })
     }
@@ -314,6 +325,10 @@ impl Session {
 /// Between reads of the pull requests of a stack merging in one request:
 /// as often as the forge looks at the merge itself.
 const LANDING_POLL: Duration = Duration::from_secs(2);
+
+/// How long a pull request of a bottom-up merge waits for the forge to
+/// check it, and then to merge it, before the stack stops.
+const SETTLE_WAIT: Duration = Duration::from_secs(180);
 
 /// A native stack in the forge's one request: every line merging, each
 /// turning merged as the forge lands it, then the rest merged, queued, or
@@ -630,11 +645,14 @@ async fn merge_one(
     if pr.conflicts == Some(true) {
         return Turn::Failed(format!("it has a merge conflict with {base}"));
     }
-    if retarget {
+    let state = |state: StepState, cx: &mut AsyncApp| {
         this.update(cx, |session, cx| {
-            session.stack_progress(&plan.key, at, StepState::Retargeting, cx);
+            session.stack_progress(&plan.key, at, state, cx);
         })
         .ok();
+    };
+    if retarget {
+        state(StepState::Retargeting, cx);
         if let Err(error) = call(Op::Retarget(plan.base.to_string())).await {
             return Turn::Failed(format!(
                 "retargeting onto {} failed: {}",
@@ -642,20 +660,94 @@ async fn merge_one(
                 error.reason()
             ));
         }
-        this.update(cx, |session, cx| {
-            session.stack_progress(&plan.key, at, StepState::Merging, cx);
-        })
-        .ok();
     }
+    // A merge below or a retarget has the forge check this one again.
+    let verdict = if at > 0 || retarget {
+        state(StepState::Checking, cx);
+        match checked(services, plan, number, cx).await {
+            Ok(verdict) => verdict,
+            Err(why) => return Turn::Failed(why),
+        }
+    } else {
+        None
+    };
+    state(StepState::Merging, cx);
     let options = MergeOptions {
         delete_branch: plan.delete_branch && pr.head_in_base_repo(),
         ..MergeOptions::new(plan.method, pin.head.clone())
     };
     match call(Op::Merge(options)).await {
         Ok(merged) if merged.state == PrState::Merged => Turn::Merged(Box::new(merged)),
-        Ok(_) => Turn::Failed("the forge has not merged it yet".to_owned()),
-        Err(error) => Turn::Failed(error.reason()),
+        Ok(_) => landed(services, plan, number, cx).await,
+        // The forge's own blockers say more than its refusal does.
+        Err(error) => Turn::Failed(
+            verdict
+                .filter(|verdict| verdict.mergeable == Some(false) && !verdict.reasons.is_empty())
+                .map_or_else(
+                    || error.reason(),
+                    |verdict| {
+                        let reasons: Vec<String> = verdict
+                            .reasons
+                            .iter()
+                            .map(|&reason| blocker_label(reason).to_owned())
+                            .collect();
+                        and_list(&reasons)
+                    },
+                ),
+        ),
     }
+}
+
+/// The forge's verdict on whether `number` can merge, once it has checked:
+/// read every [`LANDING_POLL`] while it is computing, up to [`SETTLE_WAIT`].
+/// `None` when the forge cannot say; the merge then tries anyway.
+async fn checked(
+    services: &Services,
+    plan: &Plan,
+    number: PrNumber,
+    cx: &mut AsyncApp,
+) -> Result<Option<Mergeability>, String> {
+    let mut waited = Duration::ZERO;
+    loop {
+        let repo = plan.key.repo.clone();
+        let read = services
+            .forge(&plan.key.repo.host, move |forge| async move {
+                forge.mergeability(&repo, number).await
+            })
+            .await;
+        let Ok(verdict) = read else {
+            return Ok(None);
+        };
+        if verdict.mergeable.is_some() {
+            return Ok(Some(verdict));
+        }
+        if waited >= SETTLE_WAIT {
+            return Err(format!(
+                "the forge was still checking it after {} minutes",
+                SETTLE_WAIT.as_secs() / 60
+            ));
+        }
+        cx.background_executor().timer(LANDING_POLL).await;
+        waited += LANDING_POLL;
+    }
+}
+
+/// A merge the forge took but had not finished when it answered: read
+/// every [`LANDING_POLL`] until it reads merged, up to [`SETTLE_WAIT`].
+async fn landed(services: &Services, plan: &Plan, number: PrNumber, cx: &mut AsyncApp) -> Turn {
+    let mut waited = Duration::ZERO;
+    while waited < SETTLE_WAIT {
+        cx.background_executor().timer(LANDING_POLL).await;
+        waited += LANDING_POLL;
+        match read_member(services, plan, number).await {
+            Ok(pr) if pr.state == PrState::Merged => return Turn::Merged(Box::new(pr)),
+            Ok(pr) if pr.state == PrState::Closed => {
+                return Turn::Failed("it was closed".to_owned());
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    Turn::Failed("the forge has not merged it yet".to_owned())
 }
 
 /// One forge call of a turn.

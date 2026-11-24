@@ -907,6 +907,16 @@ pub struct FakeForge {
     hold_stack_merges: AtomicBool,
     /// The held stack merge: what it has left to land, and its answer.
     landing: Mutex<Option<Landing>>,
+    /// After each merge every other pull request's mergeability reads as
+    /// computing this many times, as GitLab checks it again.
+    recheck_reads: AtomicUsize,
+    /// Computing reads left, by number.
+    rechecks: Mutex<std::collections::HashMap<u64, usize>>,
+    /// A merge answers still open and lands after this many reads of it,
+    /// as GitLab merges in the background.
+    landing_reads: AtomicUsize,
+    /// Reads left before a merge lands, by number, with its sha.
+    lands: Mutex<std::collections::HashMap<u64, usize>>,
 }
 
 /// A stack merge in one request that has not answered yet.
@@ -977,6 +987,10 @@ impl FakeForge {
             stack_refusal: Mutex::default(),
             hold_stack_merges: AtomicBool::new(false),
             landing: Mutex::default(),
+            recheck_reads: AtomicUsize::new(0),
+            rechecks: Mutex::default(),
+            landing_reads: AtomicUsize::new(0),
+            lands: Mutex::default(),
         })
     }
 
@@ -1074,6 +1088,47 @@ impl FakeForge {
     /// forge merges one in a request ([`forge::Capabilities::stack_merge`]).
     pub fn use_native_stacks(&self) {
         self.native_stacks.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on each merge has every other pull request read as
+    /// computing for its next `reads` mergeability reads, each recorded as
+    /// `check <number>`, as GitLab checks them again.
+    pub fn recheck_after_merge(&self, reads: usize) {
+        self.recheck_reads.store(reads, Ordering::SeqCst);
+    }
+
+    /// From now on a merge answers still open and lands on the `reads`th
+    /// read of the pull request after it, as GitLab merges in the
+    /// background.
+    pub fn merge_in_background(&self, reads: usize) {
+        self.landing_reads.store(reads, Ordering::SeqCst);
+    }
+
+    /// Lands the merge of `number`: merged, and the edits waiting on it.
+    fn land(&self, number: forge::model::PrNumber) -> forge::Result<forge::model::PullRequest> {
+        let merged = self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)?;
+        let due: Vec<AfterMerge> = {
+            let mut hooks = self
+                .after_merges
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (due, keep) = hooks.drain(..).partition(|(after, ..)| *after == number.0);
+            *hooks = keep;
+            due
+        };
+        for (_, other, edit) in due {
+            self.edit_number(forge::model::PrNumber(other), edit)?;
+        }
+        let reads = self.recheck_reads.load(Ordering::SeqCst);
+        if reads > 0 {
+            let mut rechecks = self.rechecks.lock().unwrap_or_else(PoisonError::into_inner);
+            for pr in self.all_pull_requests() {
+                if pr.number != number && pr.state.is_open() {
+                    rechecks.insert(pr.number.0, reads);
+                }
+            }
+        }
+        Ok(merged)
     }
 
     /// The held pull request and the others, as reads find them.
@@ -1268,6 +1323,21 @@ impl forge::Forge for FakeForge {
         _: &forge::model::RepoRef,
         number: forge::model::PrNumber,
     ) -> forge::Result<forge::model::PullRequest> {
+        let due = {
+            let mut lands = self.lands.lock().unwrap_or_else(PoisonError::into_inner);
+            lands.get_mut(&number.0).is_some_and(|left| {
+                *left -= 1;
+                *left == 0
+            })
+        };
+        if due {
+            self.lands
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&number.0);
+            self.record(format!("landed {number}"));
+            return self.land(number);
+        }
         self.all_pull_requests()
             .into_iter()
             .find(|pr| pr.number == number)
@@ -1521,8 +1591,24 @@ impl forge::Forge for FakeForge {
     async fn mergeability(
         &self,
         _: &forge::model::RepoRef,
-        _: forge::model::PrNumber,
+        number: forge::model::PrNumber,
     ) -> forge::Result<forge::model::Mergeability> {
+        let computing = self
+            .rechecks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&number.0)
+            .filter(|left| **left > 0)
+            .map(|left| *left -= 1)
+            .is_some();
+        if computing {
+            self.record(format!("check {number}"));
+            return Ok(forge::model::Mergeability {
+                mergeable: None,
+                reasons: vec![forge::model::MergeBlocker::Computing],
+                auto_merge: false,
+            });
+        }
         Ok(forge::model::Mergeability {
             mergeable: Some(true),
             reasons: Vec::new(),
@@ -1572,20 +1658,15 @@ impl forge::Forge for FakeForge {
                 message: reason,
             });
         }
-        let merged = self.edit_number(number, |pr| pr.state = forge::model::PrState::Merged)?;
-        let due: Vec<AfterMerge> = {
-            let mut hooks = self
-                .after_merges
+        let reads = self.landing_reads.load(Ordering::SeqCst);
+        if reads > 0 {
+            self.lands
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let (due, keep) = hooks.drain(..).partition(|(after, ..)| *after == number.0);
-            *hooks = keep;
-            due
-        };
-        for (_, other, edit) in due {
-            self.edit_number(forge::model::PrNumber(other), edit)?;
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(number.0, reads);
+            return self.edit_number(number, |_| {});
         }
-        Ok(merged)
+        self.land(number)
     }
 
     async fn merge_stack(

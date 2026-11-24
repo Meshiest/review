@@ -192,7 +192,13 @@
     {
       "request": {
         "method": "GET",
-        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28"
+        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28",
+        "query": [
+          [
+            "with_merge_status_recheck",
+            "true"
+          ]
+        ]
       },
       "response": {
         "status": 200,
@@ -343,7 +349,13 @@
     {
       "request": {
         "method": "GET",
-        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28"
+        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28",
+        "query": [
+          [
+            "with_merge_status_recheck",
+            "true"
+          ]
+        ]
       },
       "response": {
         "status": 200,
@@ -666,7 +678,13 @@
     {
       "request": {
         "method": "GET",
-        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28"
+        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28",
+        "query": [
+          [
+            "with_merge_status_recheck",
+            "true"
+          ]
+        ]
       },
       "response": {
         "status": 200,
@@ -989,7 +1007,13 @@
     {
       "request": {
         "method": "GET",
-        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28"
+        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28",
+        "query": [
+          [
+            "with_merge_status_recheck",
+            "true"
+          ]
+        ]
       },
       "response": {
         "status": 200,
@@ -1894,7 +1918,13 @@
     {
       "request": {
         "method": "GET",
-        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28"
+        "path": "/api/v4/projects/Lovelace%2Freview-sandbox/merge_requests/28",
+        "query": [
+          [
+            "with_merge_status_recheck",
+            "true"
+          ]
+        ]
       },
       "response": {
         "status": 200,
