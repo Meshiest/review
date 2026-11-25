@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use app::fixtures::Fixtures;
 use app::issues::{IssueKey, Issues};
-use app::model::PrKey;
+use app::model::{PrKey, RowReview};
 use app::panels::PanelKind;
 use app::repos::panel::RepoPanel;
 use app::repos::{Kind, Repos};
@@ -307,9 +307,12 @@ fn a_row_opens_its_pull_request_or_issue(cx: &mut TestAppContext) {
 fn live_the_pages_come_from_the_forge(cx: &mut TestAppContext) {
     let scratch = Scratch::new("repos-live");
     let fixtures = Fixtures::load();
-    let open = fixtures
+    let mut open = fixtures
         .forge_pr(&PrKey::new(api(), PrNumber(1291)))
         .expect("a fixture pull request");
+    open.comment_count = Some(5);
+    open.unresolved_threads = Some(2);
+    open.review_decision = forge::model::ReviewDecision::ChangesRequested;
     let mut merged = open.clone();
     merged.number = PrNumber(1200);
     merged.title = "An old merged change".to_owned();
@@ -333,6 +336,11 @@ fn live_the_pages_come_from_the_forge(cx: &mut TestAppContext) {
     shell.settle_until("the open page", |_| !fake.repo_queries().is_empty());
     shell.settle();
     assert_eq!(rows(&mut shell, "pr", &[1291, 1200]), [1291]);
+    assert!(
+        shell.drawn("repo-pr-counts-1291"),
+        "its comments and unresolved threads"
+    );
+    assert!(shell.drawn("repo-pr-review-1291:changes requested"));
     shell.click("repo-state-merged");
     shell.settle_until("the merged page", |_| fake.repo_queries().len() >= 2);
     shell.settle();
@@ -351,4 +359,44 @@ fn live_the_pages_come_from_the_forge(cx: &mut TestAppContext) {
     assert_eq!(fake.repo_queries().len(), 2);
     shell.click("repo-refresh");
     shell.settle_until("the read again", |_| fake.repo_queries().len() >= 3);
+}
+
+#[gpui::test]
+fn a_pull_request_row_says_its_stack_place_review_and_checks(cx: &mut TestAppContext) {
+    let mut shell = open_shell(cx, Options::default());
+    open_tab(&mut shell, &review());
+    // #38 to #41 stack by base branch, bottom first.
+    for (number, place) in [(38, "1/4"), (39, "2/4"), (40, "3/4"), (41, "4/4")] {
+        assert!(
+            shell.drawn(&format!("repo-pr-stack-{number}:{place}")),
+            "#{number} is {place}"
+        );
+    }
+    assert!(
+        !shell.drawn("repo-pr-stack-42:1/1"),
+        "one on its own is not a stack"
+    );
+    for (number, ci) in [(41, "failing"), (40, "running"), (42, "passing")] {
+        assert!(
+            shell.drawn(&format!("repo-pr-ci-{number}:{ci}")),
+            "#{number}"
+        );
+    }
+    // The viewer's own status where they review it, as its inbox row says.
+    let (session, repos) = (shell.session(), repos(&mut shell));
+    let tab = tab(&mut shell, &review()).expect("its tab");
+    let label = shell.update(|_, cx| {
+        let listing = repos.read(cx).listing(&tab.read(cx).key()).expect("read");
+        let pr = listing.pulls.iter().find(|pr| pr.number == PrNumber(42));
+        let viewer = session.read(cx).account("forgejo.example.com");
+        RowReview::of(pr.expect("#42"), viewer).label()
+    });
+    assert!(
+        shell.drawn(&format!("repo-pr-review-42:{label}")),
+        "an open one says its review"
+    );
+    assert!(
+        !shell.drawn("repo-pr-review-41:draft"),
+        "a draft's icon says so already"
+    );
 }

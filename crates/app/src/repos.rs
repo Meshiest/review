@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use forge::Capabilities;
-use forge::model::{Issue, ListState, PrState, PullRequest, RepoQuery, RepoRef};
+use forge::model::{Issue, ListState, PrNumber, PrState, PullRequest, RepoQuery, RepoRef};
 use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, SharedString};
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +78,10 @@ pub struct Listing {
     pub more: bool,
     /// Why the last next page failed.
     pub more_error: Option<SharedString>,
+    /// Each stacked open pull request's place in its stack, from the
+    /// bottom, and the stack's size: stacks by base branch among the open
+    /// pull requests read so far.
+    pub stacks: HashMap<PrNumber, StackPlace>,
     /// Counts the reads from the first page; an older one's answers are
     /// dropped.
     generation: u64,
@@ -94,6 +98,39 @@ impl Listing {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// A pull request's place in its stack: `at` of `of`, from the bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StackPlace {
+    pub at: usize,
+    pub of: usize,
+}
+
+/// Each stacked pull request's place among `pulls`' open ones.
+fn stack_places(pulls: &[Arc<PullRequest>]) -> HashMap<PrNumber, StackPlace> {
+    let open: Vec<PullRequest> = pulls
+        .iter()
+        .filter(|pr| pr.state.is_open())
+        .map(|pr| (**pr).clone())
+        .collect();
+    let mut places = HashMap::new();
+    for pr in &open {
+        if places.contains_key(&pr.number) {
+            continue;
+        }
+        let links = forge::stack_by_base_branch(pr, &open).links;
+        if links.len() < 2 {
+            continue;
+        }
+        for (at, link) in links.iter().enumerate() {
+            places.entry(link.number).or_insert(StackPlace {
+                at: at + 1,
+                of: links.len(),
+            });
+        }
+    }
+    places
 }
 
 /// One page's rows.
@@ -343,6 +380,7 @@ impl Repos {
                                 listing.pulls.push(Arc::new(pr));
                             }
                         }
+                        listing.stacks = stack_places(&listing.pulls);
                     }
                     Rows::Issues(rows) => {
                         for issue in rows {

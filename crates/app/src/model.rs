@@ -337,6 +337,15 @@ pub enum RowReview {
 }
 
 impl RowReview {
+    /// A forge record's review label for `viewer`, as
+    /// [`PullRequest::row_review`] gives a listed one's.
+    #[must_use]
+    pub fn of(pr: &forge::model::PullRequest, viewer: Option<&forge::model::User>) -> Self {
+        viewer
+            .and_then(|viewer| pr.viewer_status(viewer))
+            .map_or(Self::Overall(ReviewState::of(pr)), Self::Mine)
+    }
+
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {

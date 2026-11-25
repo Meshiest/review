@@ -484,14 +484,29 @@ pub enum RowCount {
 
 #[must_use]
 pub fn row_counts(pr: &PullRequest) -> Vec<RowCount> {
+    counts_of(pr.comments, pr.unresolved, pr.stat)
+}
+
+/// A forge record's counts, as [`row_counts`] gives a listed one's.
+#[must_use]
+pub fn forge_row_counts(pr: &forge::model::PullRequest) -> Vec<RowCount> {
+    let stat = pr.diff_stat.map(|stat| (stat.additions, stat.deletions));
+    counts_of(pr.comment_count, pr.unresolved_threads, stat)
+}
+
+fn counts_of(
+    comments: Option<u32>,
+    unresolved: Option<u32>,
+    stat: Option<(u32, u32)>,
+) -> Vec<RowCount> {
     let mut counts = Vec::new();
-    if let Some(n) = pr.comments.filter(|n| *n > 0) {
+    if let Some(n) = comments.filter(|n| *n > 0) {
         counts.push(RowCount::Comments(n));
     }
-    if let Some(n) = pr.unresolved.filter(|n| *n > 0) {
+    if let Some(n) = unresolved.filter(|n| *n > 0) {
         counts.push(RowCount::Unresolved(n));
     }
-    if let Some((added, removed)) = pr.stat {
+    if let Some((added, removed)) = stat {
         counts.push(RowCount::Lines { added, removed });
     }
     counts
@@ -2054,7 +2069,7 @@ impl Sidebar {
 
 /// Some of an inbox row's counts, muted and fixed in width so the title
 /// keeps the room; `None` when there are none.
-fn counts(t: &Theme, selector: String, counts: Vec<RowCount>) -> Option<AnyElement> {
+pub(crate) fn counts(t: &Theme, selector: String, counts: Vec<RowCount>) -> Option<AnyElement> {
     if counts.is_empty() {
         return None;
     }
@@ -2160,7 +2175,7 @@ impl Sidebar {
     }
 }
 
-fn row_review_color(t: &Theme, review: RowReview) -> gpui::Hsla {
+pub(crate) fn row_review_color(t: &Theme, review: RowReview) -> gpui::Hsla {
     let c = &t.colors;
     match review {
         RowReview::Overall(state) => review_color(t, state),

@@ -5,8 +5,10 @@
 //! that list, and the refresh button; then the rows, most recently updated
 //! first, with a button for the next page at the foot.
 //!
-//! A row is the item's state, title, number, author, age and labels. A
-//! click opens a pull request's conversation or an issue in the preview
+//! A row is the item's state, title, number, author, age and labels; a
+//! pull request's adds its place in a stack of the open ones, its review
+//! status and checks, and its comment, unresolved thread and line counts,
+//! as its inbox row says them. A click opens a pull request's conversation or an issue in the preview
 //! tab, as the inboxes do; a double click keeps it.
 
 use std::sync::Arc;
@@ -27,9 +29,11 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, scroll::ScrollableElement as _, v_flex};
 use theme::Theme;
 
-use super::{Kind, ListKey, Listing, Repos};
+use super::{Kind, ListKey, Listing, Repos, StackPlace};
+use crate::inbox::{counts, forge_row_counts, row_review_color};
 use crate::issues::{IssueKey, Issues};
 use crate::lifecycle::Load;
+use crate::model::{ReviewState, RowReview};
 use crate::panels::{PanelKind, close_button, tab_label};
 use crate::session::{OpenMode, Session};
 use crate::side_column::{SEARCH_DEBOUNCE, item_style};
@@ -427,7 +431,8 @@ impl RepoPanel {
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         for pr in &listing.pulls {
-            rows.push(pull_row(pr, forge, t, cx));
+            let stack = listing.stacks.get(&pr.number).copied();
+            rows.push(pull_row(pr, forge, stack, t, cx));
         }
         for issue in &listing.issues {
             rows.push(issue_row(issue, t, cx));
@@ -477,8 +482,53 @@ fn open_mode(event: &ClickEvent) -> OpenMode {
 }
 
 /// A pull request's row; a click opens its conversation.
-fn pull_row(pr: &Arc<PullRequest>, forge: ForgeKind, t: &Theme, cx: &App) -> AnyElement {
+fn pull_row(
+    pr: &Arc<PullRequest>,
+    forge: ForgeKind,
+    stack: Option<StackPlace>,
+    t: &Theme,
+    cx: &App,
+) -> AnyElement {
     let sigil = if forge == ForgeKind::GitLab { '!' } else { '#' };
+    let number = pr.number;
+    let mut status = Vec::new();
+    if let Some(StackPlace { at, of }) = stack {
+        status.push(
+            h_flex()
+                .debug_selector(move || format!("repo-pr-stack-{number}:{at}/{of}"))
+                .flex_none()
+                .gap(px(3.0))
+                .items_center()
+                .child(Icon::new(IconName::Layers).size(px(11.0)))
+                .child(format!("{at}/{of}"))
+                .into_any_element(),
+        );
+    }
+    let viewer = Session::global(cx).read(cx).account(&pr.repo.host);
+    let review = RowReview::of(pr, viewer);
+    // A draft's icon already says so.
+    if pr.state.is_open() && review != RowReview::Overall(ReviewState::Draft) {
+        let label = review.label();
+        status.push(
+            div()
+                .debug_selector(move || format!("repo-pr-review-{number}:{label}"))
+                .min_w_0()
+                .truncate()
+                .text_color(row_review_color(t, review))
+                .child(label)
+                .into_any_element(),
+        );
+    }
+    if let Some((icon, color)) = pr.ci.and_then(|ci| ui::ci_style(t, ci)) {
+        let ci = pr.ci.map(ui::ci_label).unwrap_or_default();
+        status.push(
+            div()
+                .debug_selector(move || format!("repo-pr-ci-{number}:{ci}"))
+                .flex_none()
+                .child(Icon::new(icon).size(px(12.0)).text_color(color))
+                .into_any_element(),
+        );
+    }
     let row = Row {
         selector: format!("repo-pr-row-{}", pr.number),
         kind: ItemKind::PullRequest,
@@ -488,6 +538,8 @@ fn pull_row(pr: &Arc<PullRequest>, forge: ForgeKind, t: &Theme, cx: &App) -> Any
         author: &pr.author,
         updated_at: pr.updated_at,
         labels: &pr.labels,
+        status,
+        end: counts(t, format!("repo-pr-counts-{number}"), forge_row_counts(pr)),
     };
     let pr = pr.clone();
     row.draw(t, cx, move |event, cx| {
@@ -513,6 +565,8 @@ fn issue_row(issue: &Issue, t: &Theme, cx: &App) -> AnyElement {
         author: &issue.author,
         updated_at: issue.updated_at,
         labels: &issue.labels,
+        status: Vec::new(),
+        end: None,
     };
     let key = IssueKey::of(issue);
     row.draw(t, cx, move |event, cx| {
@@ -532,6 +586,10 @@ struct Row<'a> {
     author: &'a User,
     updated_at: Timestamp,
     labels: &'a [Label],
+    /// After the age, each set off by a dot.
+    status: Vec<AnyElement>,
+    /// At the end of the line.
+    end: Option<AnyElement>,
 }
 
 impl Row<'_> {
@@ -615,7 +673,18 @@ impl Row<'_> {
                                     .truncate()
                                     .child(format!("by {}", self.author.login)),
                             )
-                            .child(ui::time(age, self.updated_at).flex_none()),
+                            .child(ui::time(age, self.updated_at).flex_none())
+                            .children(self.status.into_iter().flat_map(|item| {
+                                [
+                                    div()
+                                        .flex_none()
+                                        .text_color(c.text_faint)
+                                        .child("\u{b7}")
+                                        .into_any_element(),
+                                    item,
+                                ]
+                            }))
+                            .children(self.end.map(|end| div().flex_none().ml_auto().child(end))),
                     ),
             )
             .into_any_element()
