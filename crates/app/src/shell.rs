@@ -141,6 +141,9 @@ pub struct Shell {
     /// The pull request tab brought forward last: new pull requests open in
     /// its group.
     last_pr_panel: Option<PanelId>,
+    /// The main area's tab shown at the last look, which Back returns to
+    /// after a switch away from it no jump or open recorded.
+    tab_here: Option<Place>,
     /// The open command palette or quick open.
     palette: Option<Entity<Palette>>,
     _palette: Option<Subscription>,
@@ -216,6 +219,7 @@ impl Shell {
                     }
                     None => this.record_move(before, event, window, cx),
                 }
+                this.tab_here = this.here(window, cx);
             },
         )
         .detach();
@@ -287,6 +291,7 @@ impl Shell {
                 {
                     sidebar_panels::sync_placements(dock, cx);
                     this.close_empty_sidebar(window, cx);
+                    this.record_switch(window, cx);
                     // Which section pins the title follows the sidebar's
                     // arrangement; a change in the main area alone (a split
                     // dragged every frame) leaves the sections be.
@@ -323,6 +328,7 @@ impl Shell {
             org_picker: false,
             org_button: std::rc::Rc::default(),
             last_shown: None,
+            tab_here: None,
             last_pr_panel: None,
             palette: None,
             _palette: None,

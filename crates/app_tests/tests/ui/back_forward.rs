@@ -180,3 +180,46 @@ fn back_opens_the_preview_another_pull_request_replaced(cx: &mut gpui::TestAppCo
         .expect("Forward opens the second again");
     assert!(shell.is_shown(second));
 }
+
+#[gpui::test]
+fn back_and_forward_follow_the_tabs_switched_to(cx: &mut gpui::TestAppContext) {
+    let mut shell = crate::harness::open_shell(cx, crate::harness::Options::default());
+    for number in [41, 42, 43] {
+        shell.open_pr(number);
+    }
+    let tab = |shell: &mut ShellWindow, number: u64| {
+        shell.panel_of(number, PanelKind::Diff).expect("a diff tab")
+    };
+    let (first, last) = (tab(&mut shell, 41), tab(&mut shell, 43));
+    assert!(shell.is_shown(last));
+    let dock = shell.dock();
+    shell.update(|window, cx| {
+        let view = dock.read(cx).panel(last).expect("docked");
+        window.focus(&view.focus_handle(cx), cx);
+    });
+    shell.settle();
+
+    // A switch no open made: Ctrl+Tab round to the first.
+    shell.keys("ctrl-tab");
+    shell.settle();
+    let shown: Vec<u64> = [41, 42, 43]
+        .into_iter()
+        .filter(|&n| {
+            let id = tab(&mut shell, n);
+            shell.is_shown(id)
+        })
+        .collect();
+    assert_eq!(shown, [41], "Ctrl+Tab wraps to the first");
+
+    shell.keys("alt-left");
+    assert!(shell.is_shown(last), "Back returns to the tab left");
+    shell.keys("alt-right");
+    assert!(shell.is_shown(first), "Forward to the one switched to");
+
+    // A repository's tab, which is no pull request's, counts too.
+    shell.click("activity-repos");
+    shell.click_named("repos-row-github.com/acme/api");
+    assert!(!shell.is_shown(first), "the repository's tab is shown");
+    shell.keys("alt-left");
+    assert!(shell.is_shown(first), "Back from the repository's tab");
+}

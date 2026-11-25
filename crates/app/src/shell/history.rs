@@ -1,5 +1,7 @@
 //! Back and forward, as in a browser: where the user was before each jump
-//! to a thread, a file, a commit or another pull request's tab.
+//! to a thread, a file, a commit or another pull request's tab, and before
+//! each switch of the main area's tab (a click on a tab, `Ctrl+Tab`, an
+//! issue's or a repository's tab).
 
 use gpui::{App, Context, SharedString, Window};
 use gpui_kit::component::dock::{DockPlacement, PaneRef, PanelId};
@@ -194,6 +196,24 @@ impl Shell {
         }
     }
 
+    /// A switch of the main area's tab the dock reported that no jump or
+    /// open recorded: Back returns to the tab left, as it was left. A tab
+    /// closed away is not returned to.
+    pub(super) fn record_switch(&mut self, window: &Window, cx: &App) {
+        let now = self.here(window, cx);
+        let left = std::mem::replace(&mut self.tab_here, now.clone());
+        let (Some(left), Some(now)) = (left, now) else {
+            return;
+        };
+        if left.panel == now.panel || self.dock.read(cx).panel(left.panel).is_none() {
+            return;
+        }
+        self.history.record(Place {
+            spot: Spot::Tab,
+            ..left
+        });
+    }
+
     /// `Alt+Left` and `Alt+Right`, and the mouse's back and forward buttons.
     /// A closed pull request tab opens again; other closed tabs are skipped.
     pub(super) fn go(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
@@ -207,6 +227,7 @@ impl Shell {
                 return;
             };
             if self.return_to(to, window, cx) {
+                self.tab_here = self.here(window, cx);
                 cx.notify();
                 return;
             }
