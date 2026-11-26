@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use term::SessionConfig;
 
 use crate::agent::{self, ConfigCheck, LaunchMode};
+use crate::appearance::{self, Appearance};
 use crate::checklist::{Checklist, Purpose as StepsFor};
 use crate::claude_review::{self, ReviewLaunch};
 use crate::config::WorkspaceEntry;
@@ -145,6 +146,21 @@ pub struct LaunchTab {
     pub cancel: Option<Retry>,
 }
 
+/// `key` as the settings name it: `host/owner/name#number`.
+fn pr_id(key: &PrKey) -> String {
+    format!("{}#{}", crate::inbox::repo_id(&key.repo), key.number)
+}
+
+/// Whether the user remembered trusting `key`'s agent config changes as
+/// `check` found them.
+fn trusted(key: &PrKey, check: &ConfigCheck, cx: &App) -> bool {
+    let Some(fingerprint) = check.fingerprint() else {
+        return false;
+    };
+    cx.try_global::<Appearance>()
+        .is_some_and(|state| state.settings.agent.trusts(&pr_id(key), &fingerprint))
+}
+
 /// The step that starts the launch's program.
 fn start_step(review: Option<&ReviewLaunch>) -> Step {
     match review {
@@ -163,6 +179,9 @@ pub struct PendingLaunch {
     pub prepared: Prepared,
     /// The second step: the user asked to trust the files and now confirms.
     pub confirming: bool,
+    /// Whether confirming also remembers the trust for the pull request,
+    /// while its config changes stay as they are.
+    pub remember: bool,
     /// The machine's command, or "Review with agent"'s agent, prompt and
     /// MCP server.
     pub via: Via,
@@ -1541,7 +1560,12 @@ impl Terminals {
         }
         let command = review.map_or(machine.command(), |review| review.workspace.command());
         let shell = matches!(via, Via::Workspace(_));
-        if !shell && agent::needs_choice(command, &prepared.check) {
+        let mode = if trusted(&key, &prepared.check, cx) {
+            LaunchMode::TrustPr
+        } else {
+            LaunchMode::Safe
+        };
+        if !shell && mode == LaunchMode::Safe && agent::needs_choice(command, &prepared.check) {
             if let Some(old) = self.pending.take() {
                 claude_review::forget(old.via.review(), cx);
                 self.steps(&old.key, cx, |steps| {
@@ -1561,6 +1585,7 @@ impl Terminals {
                 at,
                 prepared,
                 confirming: false,
+                remember: false,
                 via,
             });
             return state;
@@ -1570,7 +1595,7 @@ impl Terminals {
             machine: &machine,
             via: &via,
         };
-        self.launch(launch, prepared, LaunchMode::Safe, cx)
+        self.launch(launch, prepared, mode, cx)
     }
 
     /// Starts the program in the launch's tab. A tab the user closed
@@ -1626,6 +1651,15 @@ impl Terminals {
             self.pending = Some(pending);
             return;
         }
+        if mode == LaunchMode::TrustPr
+            && pending.remember
+            && let Some(fingerprint) = pending.prepared.check.fingerprint()
+        {
+            let pr = pr_id(&pending.key);
+            appearance::update_quiet(cx, move |settings| {
+                settings.agent.trust(&pr, &fingerprint);
+            });
+        }
         let launch = Launch {
             key: &pending.key,
             machine: &pending.machine,
@@ -1643,6 +1677,14 @@ impl Terminals {
     pub fn ask_trust(&mut self, confirming: bool, cx: &mut Context<Self>) {
         if let Some(pending) = &mut self.pending {
             pending.confirming = confirming;
+            cx.notify();
+        }
+    }
+
+    /// Whether confirming the trust also remembers it.
+    pub fn set_remember(&mut self, remember: bool, cx: &mut Context<Self>) {
+        if let Some(pending) = &mut self.pending {
+            pending.remember = remember;
             cx.notify();
         }
     }
@@ -2038,6 +2080,16 @@ impl Terminals {
                  Hooks and servers in it run as you.",
                 info.machine, info.path
             );
+            let remember = check.fingerprint().is_some().then(|| {
+                ui::checkbox("agent-trust-remember")
+                    .checked(pending.remember)
+                    .label(format!(
+                        "Remember for {repo}#{number} until its agent config changes"
+                    ))
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_remember(*checked, cx);
+                    }))
+            });
             v_flex()
                 .gap(px(8.0))
                 .child(
@@ -2047,6 +2099,7 @@ impl Terminals {
                         .text_color(c.danger)
                         .child(question),
                 )
+                .children(remember)
                 .child(
                     h_flex()
                         .gap(px(8.0))

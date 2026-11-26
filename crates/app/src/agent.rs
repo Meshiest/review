@@ -16,7 +16,10 @@
 //!   only after an explicit confirmation naming it and the worktree;
 //! - when the pull request changes agent config ([`is_agent_config`]) against
 //!   its merge base, the user sees the files first, and only an explicit
-//!   confirmation naming them starts the agent with them loaded.
+//!   confirmation naming them starts the agent with them loaded. The user
+//!   may have that confirmation remembered for the pull request: it holds
+//!   while the changed files are the same ones with the same content
+//!   ([`ConfigCheck::fingerprint`]), and any other change asks again.
 //!
 //! "Review with agent", and "Open on machine" in a workspace, follow the
 //! same policy with one difference: the worktree goes where the user's
@@ -33,6 +36,7 @@
 use std::path::Path;
 
 use repo::{ChangeKind, FileListOptions};
+use sha2::{Digest as _, Sha256};
 
 use crate::claude_review::McpLaunch;
 use crate::config::WorkspaceEntry;
@@ -101,6 +105,9 @@ pub struct ConfigChange {
     /// The old path of a rename.
     pub old_path: Option<String>,
     pub kind: ChangeKind,
+    /// The new side's object id and mode; `None` for a deletion, and in a
+    /// fixtures run, whose file list has none.
+    pub blob: Option<String>,
 }
 
 impl ConfigChange {
@@ -138,6 +145,35 @@ impl ConfigCheck {
             Self::Changed(changes) => changes,
             Self::Clean | Self::Unchecked(_) => &[],
         }
+    }
+
+    /// What a remembered trust holds for: each changed file's path, old
+    /// path, kind and new content, hashed. `None` unless config changed.
+    #[must_use]
+    pub fn fingerprint(&self) -> Option<String> {
+        let Self::Changed(changes) = self else {
+            return None;
+        };
+        let mut lines: Vec<String> = changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{:?}\0{}\0{}\0{}",
+                    change.kind,
+                    change.path,
+                    change.old_path.as_deref().unwrap_or_default(),
+                    change.blob.as_deref().unwrap_or_default()
+                )
+            })
+            .collect();
+        lines.sort();
+        let digest = Sha256::digest(lines.join("\n"));
+        Some(
+            digest[..16]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        )
     }
 
     fn of(changes: Vec<ConfigChange>) -> Self {
@@ -183,6 +219,9 @@ fn changed_in_store(
             is_agent_config(&file.path) || file.old_path.as_deref().is_some_and(is_agent_config)
         })
         .map(|file| ConfigChange {
+            blob: file
+                .new
+                .map(|entry| format!("{} {:?}", entry.id, entry.mode)),
             path: file.path,
             old_path: file.old_path,
             kind: file.kind,
@@ -271,6 +310,7 @@ pub fn check_files(files: &[ChangedFile]) -> ConfigCheck {
             .map(|file| ConfigChange {
                 path: file.path.to_string(),
                 old_path: None,
+                blob: None,
                 kind: match file.status {
                     FileStatus::Added => ChangeKind::Added,
                     FileStatus::Deleted => ChangeKind::Deleted,
@@ -786,6 +826,31 @@ mod tests {
         // Across `~` and an absolute path the remote home is unknown.
         assert!(refuse_nested("/home/u/me/r", Some("~/me"), false).is_ok());
         assert!(refuse_nested("C:/src/me/r", Some("C:/src/me"), true).is_err());
+    }
+
+    #[test]
+    fn a_fingerprint_follows_the_changed_files_and_their_content() {
+        let change = |path: &str, blob: &str| ConfigChange {
+            path: path.to_owned(),
+            old_path: None,
+            kind: ChangeKind::Modified,
+            blob: Some(blob.to_owned()),
+        };
+        let check = |changes: Vec<ConfigChange>| ConfigCheck::of(changes).fingerprint();
+        let one = check(vec![change(".mcp.json", "a"), change("CLAUDE.md", "b")]);
+        assert!(one.is_some());
+        assert_eq!(
+            one,
+            check(vec![change("CLAUDE.md", "b"), change(".mcp.json", "a")]),
+            "in any order"
+        );
+        assert_ne!(
+            one,
+            check(vec![change(".mcp.json", "a"), change("CLAUDE.md", "c")])
+        );
+        assert_ne!(one, check(vec![change(".mcp.json", "a")]));
+        assert_eq!(ConfigCheck::Clean.fingerprint(), None);
+        assert_eq!(ConfigCheck::Unchecked("x".into()).fingerprint(), None);
     }
 
     #[test]

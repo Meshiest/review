@@ -881,6 +881,91 @@ fn trusting_a_prs_agent_config_takes_a_confirmation(cx: &mut TestAppContext) {
     close_terminals(&mut shell);
 }
 
+#[gpui::test]
+fn a_remembered_trust_starts_with_the_prs_config_until_it_changes(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("agent-config-remember");
+    let claude = fake_claude(&scratch);
+    let mut shell = open_shell(cx, Options::default());
+    let terminals = open_config_changing_pr(&mut shell, &scratch, &claude);
+
+    shell.click_element("agent-trust");
+    assert!(
+        shell.element("agent-trust-remember").is_some(),
+        "the confirmation offers to remember"
+    );
+    shell.click_element("agent-trust-remember");
+    let remember = shell.update(|_, cx| {
+        terminals
+            .read(cx)
+            .pending()
+            .is_some_and(|pending| pending.remember)
+    });
+    assert!(remember);
+    shell.click_element("agent-trust-confirm");
+    shell.advance(Duration::from_millis(50));
+    let trusted = shell.update(|_, cx| {
+        cx.global::<appearance::Appearance>()
+            .settings
+            .agent
+            .trusted_config
+            .clone()
+    });
+    let key = shell.key(43);
+    let pr = format!("{}#43", app::inbox::repo_id(&key.repo));
+    assert_eq!(trusted.len(), 1, "{trusted:?}");
+    assert!(trusted[0].starts_with(&format!("{pr} ")), "{trusted:?}");
+    close_terminals(&mut shell);
+
+    // The same pull request with the same files starts trusted at once.
+    let before: Vec<PanelId> = programs(&mut shell).into_iter().map(|(id, _)| id).collect();
+    shell.update(|_, cx| {
+        terminals.update(cx, |t, cx| {
+            t.open_on(key.clone(), this_pc(&claude), Where::Split, cx);
+        });
+    });
+    shell.settle_until("the launch", |cx| {
+        matches!(
+            terminals.read(cx).worktree(&key),
+            Some(WorktreeState::Ready(_))
+        )
+    });
+    assert!(!shell.drawn("agent-config-dialog"), "nothing asked");
+    let started: Vec<_> = programs(&mut shell)
+        .into_iter()
+        .filter(|(id, _)| !before.contains(id))
+        .collect();
+    assert_eq!(started.len(), 1, "a terminal opened");
+    let spec = shell.update(|_, cx| started[0].1.read(cx).spec().clone());
+    assert_eq!(
+        spec.command.as_deref(),
+        Some(claude.as_str()),
+        "with the pull request's config"
+    );
+    close_terminals(&mut shell);
+
+    // A trust for other content holds for nothing: it asks again.
+    shell.update(|_, cx| {
+        appearance::update_quiet(cx, |settings| {
+            settings
+                .agent
+                .trust(&pr, "00000000000000000000000000000000");
+        });
+    });
+    shell.update(|_, cx| {
+        terminals.update(cx, |t, cx| {
+            t.open_on(key.clone(), this_pc(&claude), Where::Split, cx);
+        });
+    });
+    shell.settle_until("the dialog", |cx| {
+        matches!(
+            terminals.read(cx).worktree(&key),
+            Some(WorktreeState::Choosing(_))
+        )
+    });
+    assert!(shell.drawn("agent-config-dialog"));
+    shell.click_element("agent-cancel");
+}
+
 /// Not clicked: it would start the real `glab auth login`.
 #[gpui::test]
 fn a_forge_with_an_auth_error_offers_to_sign_in(cx: &mut TestAppContext) {

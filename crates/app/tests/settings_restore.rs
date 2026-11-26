@@ -74,6 +74,9 @@ fn changed() -> Settings {
         workspaces: app::settings::WorkspaceSettings {
             defaults: [("gitlab.com/g/flabs".to_owned(), "fandom".to_owned())].into(),
         },
+        agent: app::settings::AgentSettings {
+            trusted_config: vec!["gitlab.com/g/flabs#7 0123abcd".into()],
+        },
     }
 }
 

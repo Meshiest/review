@@ -33,6 +33,9 @@ const HEADER: &str = "# review settings. The settings panel (Ctrl+,) writes this
                       #     dim_reviewed: the local review marks\n\
                       #   [remotes] hidden_hosts: SSH hosts the sidebar's Remotes view hides\n\
                       #   [diff] collapse_viewed: false keeps viewed files open in the diff\n\
+                      #   [agent] trusted_config: \"host/owner/name#number fingerprint\" of each\n\
+                      #     pull request whose agent config you chose to trust and remember;\n\
+                      #     delete one to be asked again\n\
                       #   [interface_font] and [buffer_font]: family, size (px), line_height\n\
                       #   (whole px) and fallbacks\n\n";
 
@@ -130,6 +133,47 @@ pub struct Settings {
     pub remotes: RemotesSettings,
     #[serde(skip_serializing_if = "WorkspaceSettings::is_default")]
     pub workspaces: WorkspaceSettings,
+    #[serde(skip_serializing_if = "AgentSettings::is_default")]
+    pub agent: AgentSettings,
+}
+
+/// What the user chose to remember about starting agents in pull requests'
+/// worktrees.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentSettings {
+    /// `host/owner/name#number fingerprint` of each pull request whose agent
+    /// config the user trusted, sorted: the agent starts with it without
+    /// asking while the pull request's config changes keep that fingerprint
+    /// ([`crate::agent::ConfigCheck::fingerprint`]).
+    pub trusted_config: Vec<String>,
+}
+
+impl AgentSettings {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether the user trusted pull request `pr`'s config changes that
+    /// hash to `fingerprint`.
+    #[must_use]
+    pub fn trusts(&self, pr: &str, fingerprint: &str) -> bool {
+        sorted_contains(&self.trusted_config, &format!("{pr} {fingerprint}"))
+    }
+
+    /// Remembers trusting `pr`'s config changes that hash to `fingerprint`,
+    /// in place of any trust in its earlier ones.
+    pub fn trust(&mut self, pr: &str, fingerprint: &str) {
+        let prefix = format!("{pr} ");
+        self.trusted_config
+            .retain(|entry| !entry.starts_with(&prefix));
+        sorted_set(
+            &mut self.trusted_config,
+            &format!("{prefix}{fingerprint}"),
+            true,
+        );
+    }
 }
 
 /// What the app remembers about the workspaces of `config.toml`, which the
@@ -333,6 +377,7 @@ impl Default for Settings {
             diff: DiffSettings::default(),
             remotes: RemotesSettings::default(),
             workspaces: WorkspaceSettings::default(),
+            agent: AgentSettings::default(),
         }
     }
 }
@@ -419,6 +464,7 @@ impl Settings {
             &mut settings.focused_orgs,
             &mut settings.inbox.hidden_repos,
             &mut settings.remotes.hidden_hosts,
+            &mut settings.agent.trusted_config,
         ] {
             list.sort();
             list.dedup();
@@ -643,6 +689,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_remembered_trust_replaces_the_pull_requests_earlier_one() {
+        let mut agent = AgentSettings::default();
+        agent.trust("h/o/r#1", "aa");
+        agent.trust("h/o/r#12", "bb");
+        assert!(agent.trusts("h/o/r#1", "aa"));
+        agent.trust("h/o/r#1", "cc");
+        assert!(!agent.trusts("h/o/r#1", "aa"), "the files changed since");
+        assert!(agent.trusts("h/o/r#1", "cc"));
+        assert!(
+            agent.trusts("h/o/r#12", "bb"),
+            "another pull request's stays"
+        );
+        let settings = Settings {
+            agent,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&settings.render()).unwrap(), settings);
+    }
+
+    #[test]
     fn missing_keys_fall_back_to_the_theme() {
         let settings = Settings::parse("theme = \"vercel\"\n[buffer_font]\nsize = 15\n").unwrap();
         assert_eq!(settings.theme, "vercel");
@@ -717,6 +783,9 @@ mod tests {
             },
             workspaces: WorkspaceSettings {
                 defaults: [("github.com/o/live-mcp".to_owned(), "fandom".to_owned())].into(),
+            },
+            agent: AgentSettings {
+                trusted_config: vec!["github.com/o/r#3 0123abcd".into()],
             },
         };
         assert_eq!(Settings::parse(&settings.render()).unwrap(), settings);
