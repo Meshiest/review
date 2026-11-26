@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use forge::model::{ForgeKind, InboxSection, PullRequest as ForgePr, RepoRef};
+use forge::model::{
+    ForgeKind, InboxSection, PullRequest as ForgePr, RepoRef, ReviewDecision, ReviewStatus, User,
+};
 use forge::{ForgeConfig, ForgeHub};
 use futures::StreamExt as _;
 use futures::channel::{mpsc, oneshot};
@@ -232,7 +234,12 @@ fn section_specs(config: &Config) -> Vec<SectionSpec> {
                 .forges
                 .iter()
                 .filter(|forge| forge.sections.contains(&kind))
-                .map(|forge| (forge.host.clone(), kind.query()))
+                .flat_map(|forge| {
+                    let reviewed = (kind == SectionKind::ReviewRequested
+                        && forge.kind == ForgeKind::GitHub)
+                        .then(|| (forge.host.clone(), InboxSection::ReviewedByMe));
+                    std::iter::once((forge.host.clone(), kind.query())).chain(reviewed)
+                })
                 .collect(),
             expanded_by_default: true,
             repo: None,
@@ -598,7 +605,14 @@ impl Live {
 
     /// Rebuilds the inbox from every source's latest list.
     fn publish(&mut self, cx: &mut Context<Self>) {
-        let inbox = build_inbox(&self.specs, &self.results, &self.kinds);
+        let viewers: HashMap<String, User> = self
+            .session
+            .read(cx)
+            .forges
+            .iter()
+            .filter_map(|forge| Some((forge.host.to_string(), forge.account.clone()?)))
+            .collect();
+        let inbox = build_inbox(&self.specs, &self.results, &self.kinds, &viewers);
         let fresh: Vec<RepoRef> = inbox
             .prs
             .iter()
@@ -618,10 +632,31 @@ impl Live {
     }
 }
 
+/// Whether a pull request `viewer` reviewed still waits on their approval:
+/// it is someone else's, not approved by the review rule, and their own
+/// word on it is anything but a current approval. Without the viewer known
+/// it is left out.
+fn awaits_approval(pr: &ForgePr, viewer: Option<&User>) -> bool {
+    let Some(viewer) = viewer else {
+        return false;
+    };
+    let theirs = match (&pr.author.id, &viewer.id) {
+        (Some(a), Some(b)) => a == b,
+        _ => pr.author.login == viewer.login,
+    };
+    !theirs
+        && pr.review_decision != ReviewDecision::Approved
+        && pr
+            .viewer_status(viewer)
+            .is_some_and(|status| status != ReviewStatus::Approved)
+}
+
+/// `viewers` is the signed-in account of each forge host.
 fn build_inbox(
     specs: &[SectionSpec],
     results: &Results,
     kinds: &HashMap<String, ForgeKind>,
+    viewers: &HashMap<String, User>,
 ) -> Inbox {
     let mut inbox = Inbox::default();
     let mut index: HashMap<PrKey, usize> = HashMap::new();
@@ -633,13 +668,18 @@ fn build_inbox(
         let mut state = SectionState::Fresh;
         let mut any = false;
         for source in &spec.sources {
+            let reviewed = source.1 == InboxSection::ReviewedByMe;
             if let Some(error) = results.failed.get(source) {
                 state = SectionState::Failed(error.clone());
             }
             match results.lists.get(source) {
                 Some((prs, freshness)) => {
                     any = true;
-                    rows.extend(prs);
+                    rows.extend(
+                        prs.iter().filter(|pr| {
+                            !reviewed || awaits_approval(pr, viewers.get(&pr.repo.host))
+                        }),
+                    );
                     if *freshness == Freshness::Cached && state == SectionState::Fresh {
                         state = SectionState::Cached;
                     }
@@ -704,7 +744,7 @@ fn build_inbox(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge::model::{PrNumber, ReviewDecision};
+    use forge::model::{PrNumber, ReviewState, Reviewer};
 
     fn authored(number: u64, decision: ReviewDecision, unresolved: Option<u32>) -> Arc<ForgePr> {
         let fixtures = crate::fixtures::Fixtures::load();
@@ -760,7 +800,7 @@ mod tests {
             std::slice::from_ref(&source),
             "one query feeds both"
         );
-        let inbox = build_inbox(&specs, &results, &kinds);
+        let inbox = build_inbox(&specs, &results, &kinds, &HashMap::new());
         assert_eq!(
             titles_and_numbers(&inbox),
             [
@@ -772,7 +812,7 @@ mod tests {
 
         // Without the section, "Created by me" lists them all.
         config.forges[0].sections = vec![SectionKind::AuthoredByMe];
-        let inbox = build_inbox(&section_specs(&config), &results, &kinds);
+        let inbox = build_inbox(&section_specs(&config), &results, &kinds, &HashMap::new());
         assert_eq!(
             titles_and_numbers(&inbox),
             [("Created by me".to_owned(), vec![1, 2, 3, 4])]
@@ -780,11 +820,75 @@ mod tests {
 
         // Alone, it lists only what waits on the author.
         config.forges[0].sections = vec![SectionKind::ChangesRequested];
-        let inbox = build_inbox(&section_specs(&config), &results, &kinds);
+        let inbox = build_inbox(&section_specs(&config), &results, &kinds, &HashMap::new());
         assert_eq!(
             titles_and_numbers(&inbox),
             [("Changes requested".to_owned(), vec![1, 2])]
         );
         assert_eq!(inbox.prs.len(), 2, "no row nothing lists");
+    }
+
+    #[test]
+    fn review_requested_keeps_what_the_viewer_reviewed_without_approving() {
+        let config = Config::parse(
+            "[[forges]]\nkind = \"github\"\nhost = \"github.com\"\nsections = [\"review_requested\"]\n",
+        )
+        .expect("parses");
+        let me = User::new("me");
+        let reviewed = |number: u64, status: Option<ReviewState>, author: &str| {
+            let mut record = (*authored(number, ReviewDecision::ReviewRequired, None)).clone();
+            record.author = User::new(author);
+            record.reviewers = status
+                .map(|state| Reviewer::new(me.clone(), state))
+                .into_iter()
+                .collect();
+            Arc::new(record)
+        };
+        let requested: Source = ("github.com".to_owned(), InboxSection::ReviewRequested);
+        let mine: Source = ("github.com".to_owned(), InboxSection::ReviewedByMe);
+        let specs = section_specs(&config);
+        assert_eq!(sources(&specs), [requested.clone(), mine.clone()]);
+
+        let mut results = Results::default();
+        results.lists.insert(
+            requested,
+            (
+                vec![reviewed(1, Some(ReviewState::Requested), "ann")],
+                Freshness::Fresh,
+            ),
+        );
+        results.lists.insert(
+            mine,
+            (
+                vec![
+                    reviewed(2, Some(ReviewState::Commented), "ann"),
+                    reviewed(3, Some(ReviewState::ChangesRequested), "ann"),
+                    reviewed(4, Some(ReviewState::Approved), "ann"),
+                    reviewed(5, Some(ReviewState::Commented), "me"),
+                    reviewed(6, None, "ann"),
+                ],
+                Freshness::Fresh,
+            ),
+        );
+        let kinds = HashMap::from([("github.com".to_owned(), ForgeKind::GitHub)]);
+        // The fixture record's own host, which the viewer is looked up by.
+        let host = authored(1, ReviewDecision::ReviewRequired, None)
+            .repo
+            .host
+            .clone();
+        let viewers = HashMap::from([(host, me.clone())]);
+        let inbox = build_inbox(&specs, &results, &kinds, &viewers);
+        assert_eq!(
+            titles_and_numbers(&inbox),
+            [("Review requested".to_owned(), vec![1, 2, 3])],
+            "not one the viewer approved, their own, or one they are not on"
+        );
+
+        let inbox = build_inbox(&specs, &results, &kinds, &HashMap::new());
+        assert_eq!(
+            titles_and_numbers(&inbox),
+            [("Review requested".to_owned(), vec![1])],
+            "without the viewer known, only the requests"
+        );
     }
 }

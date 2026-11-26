@@ -453,7 +453,8 @@ pub fn render(forges: &[ForgeEntry]) -> String {
          # One [[forges]] per forge account.\n\
          #   kind       github, gitlab or forgejo\n\
          #   host       the web host\n\
-         #   sections   inbox sections it feeds: \"review_requested\", \"changes_requested\"\n\
+         #   sections   inbox sections it feeds: \"review_requested\" (on GitHub also the\n\
+         #              open ones you reviewed without approving), \"changes_requested\"\n\
          #              (your pull requests with a change request or unresolved threads),\n\
          #              \"authored_by_me\"\n\
          #   removed_sections  built-in sections taken out with \"Remove from inbox\";\n\

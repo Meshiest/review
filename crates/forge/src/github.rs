@@ -6,7 +6,8 @@
 //! recordings match on the operation name and variables:
 //! - `Viewer`: `viewer{...}`.
 //! - `Inbox` [G8]: `search(type: ISSUE)` with `is:pr is:open
-//!   review-requested:@me`, `author:@me` or `repo:o/r`. `review-requested`,
+//!   review-requested:@me`, `reviewed-by:@me -author:@me -review:approved`,
+//!   `author:@me` or `repo:o/r`. `review-requested`,
 //!   not `user-review-requested`, which drops team requests.
 //! - `RepoPullRequests`: one page of `search(type: ISSUE)` with `is:pr
 //!   repo:o/r`, a state and the search words, from a cursor.
@@ -342,6 +343,9 @@ const STACK_ENTRIES_PAGE: &str = concat!(
 pub fn inbox_query(section: &InboxSection) -> String {
     let terms = match section {
         InboxSection::ReviewRequested => "is:open review-requested:@me".to_owned(),
+        InboxSection::ReviewedByMe => {
+            "is:open reviewed-by:@me -author:@me -review:approved".to_owned()
+        }
         InboxSection::AuthoredByMe => "is:open author:@me".to_owned(),
         InboxSection::OpenInRepo(repo) => format!("is:open repo:{}", repo.path()),
         InboxSection::Query(query) => query.trim().to_owned(),
@@ -2222,6 +2226,10 @@ mod tests {
             (
                 InboxSection::ReviewRequested,
                 "is:pr is:open review-requested:@me sort:updated-desc",
+            ),
+            (
+                InboxSection::ReviewedByMe,
+                "is:pr is:open reviewed-by:@me -author:@me -review:approved sort:updated-desc",
             ),
             (
                 InboxSection::AuthoredByMe,

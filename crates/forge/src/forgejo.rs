@@ -157,6 +157,7 @@ impl Forge for Forgejo {
                 self.search_inbox(&[("state", "open"), ("created", "true")])
                     .await?
             }
+            InboxSection::ReviewedByMe => Vec::new(),
             InboxSection::Query(query) => {
                 let pairs = parse_query(query)?;
                 let pairs: Vec<(&str, &str)> = pairs

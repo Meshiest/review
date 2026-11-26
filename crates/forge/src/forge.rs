@@ -66,7 +66,8 @@ pub trait Forge: Send + Sync + 'static {
     /// first, at most [`INBOX_LIMIT`].
     ///
     /// - GitHub [G8]: `search(type: ISSUE)` with `is:pr is:open
-    ///   review-requested:@me` / `author:@me` / `repo:o/r`, fetching the
+    ///   review-requested:@me` / `reviewed-by:@me -author:@me
+    ///   -review:approved` / `author:@me` / `repo:o/r`, fetching the
     ///   full pull request fragment (refs, `reviewDecision`,
     ///   `statusCheckRollup`, labels, stats) in the same query.
     /// - GitLab [L8]: `currentUser.reviewRequestedMergeRequests(state:

@@ -467,6 +467,8 @@ impl Forge for GitLab {
                 .await
             }
             InboxSection::Query(query) => self.inbox_query(query).await,
+            // A reviewer stays on the request until they approve.
+            InboxSection::ReviewedByMe => Ok(Vec::new()),
         }
     }
 

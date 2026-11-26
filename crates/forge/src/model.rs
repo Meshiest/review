@@ -1213,6 +1213,11 @@ pub enum InboxSection {
     /// Open, review requested from me (team requests included where the
     /// forge's query includes them).
     ReviewRequested,
+    /// Open, someone else's, reviewed by me and not approved by the review
+    /// rule yet. GitHub drops a review request once the reviewer submits a
+    /// review, even a comment, so this keeps those in view. Empty on GitLab,
+    /// which keeps the reviewer on the request, and on Forgejo.
+    ReviewedByMe,
     /// Open, authored by me.
     AuthoredByMe,
     /// Open pull requests in one repository, anyone's.
