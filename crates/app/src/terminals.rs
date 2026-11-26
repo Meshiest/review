@@ -2080,7 +2080,7 @@ impl Terminals {
                  Hooks and servers in it run as you.",
                 info.machine, info.path
             );
-            let remember = check.fingerprint().is_some().then(|| {
+            let remember = if check.fingerprint().is_some() {
                 ui::checkbox("agent-trust-remember")
                     .checked(pending.remember)
                     .label(format!(
@@ -2089,7 +2089,19 @@ impl Terminals {
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.set_remember(*checked, cx);
                     }))
-            });
+                    .into_any_element()
+            } else if check.changes().iter().any(|change| change.indirect) {
+                div()
+                    .debug_selector(|| "agent-trust-no-remember".into())
+                    .tiny(&t)
+                    .text_color(c.text_muted)
+                    .child(
+                        "A changed file is a symbolic link or a submodule, whose target                          can change behind it, so this is asked each time.",
+                    )
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
             v_flex()
                 .gap(px(8.0))
                 .child(
@@ -2099,7 +2111,7 @@ impl Terminals {
                         .text_color(c.danger)
                         .child(question),
                 )
-                .children(remember)
+                .child(remember)
                 .child(
                     h_flex()
                         .gap(px(8.0))

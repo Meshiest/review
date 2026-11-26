@@ -35,7 +35,7 @@
 
 use std::path::Path;
 
-use repo::{ChangeKind, FileListOptions};
+use repo::{ChangeKind, FileListOptions, FileMode};
 use sha2::{Digest as _, Sha256};
 
 use crate::claude_review::McpLaunch;
@@ -108,6 +108,10 @@ pub struct ConfigChange {
     /// The new side's object id and mode; `None` for a deletion, and in a
     /// fixtures run, whose file list has none.
     pub blob: Option<String>,
+    /// The new side is a symbolic link or a submodule: what the agent reads
+    /// is somewhere else, which a later push can change without changing
+    /// this entry, so no trust in it is remembered.
+    pub indirect: bool,
 }
 
 impl ConfigChange {
@@ -148,12 +152,16 @@ impl ConfigCheck {
     }
 
     /// What a remembered trust holds for: each changed file's path, old
-    /// path, kind and new content, hashed. `None` unless config changed.
+    /// path, kind and new content, hashed. `None` unless config changed,
+    /// and when a changed entry is [`ConfigChange::indirect`].
     #[must_use]
     pub fn fingerprint(&self) -> Option<String> {
         let Self::Changed(changes) = self else {
             return None;
         };
+        if changes.iter().any(|change| change.indirect) {
+            return None;
+        }
         let mut lines: Vec<String> = changes
             .iter()
             .map(|change| {
@@ -219,6 +227,9 @@ fn changed_in_store(
             is_agent_config(&file.path) || file.old_path.as_deref().is_some_and(is_agent_config)
         })
         .map(|file| ConfigChange {
+            indirect: file
+                .new
+                .is_some_and(|entry| matches!(entry.mode, FileMode::Symlink | FileMode::Submodule)),
             blob: file
                 .new
                 .map(|entry| format!("{} {:?}", entry.id, entry.mode)),
@@ -311,6 +322,7 @@ pub fn check_files(files: &[ChangedFile]) -> ConfigCheck {
                 path: file.path.to_string(),
                 old_path: None,
                 blob: None,
+                indirect: false,
                 kind: match file.status {
                     FileStatus::Added => ChangeKind::Added,
                     FileStatus::Deleted => ChangeKind::Deleted,
@@ -835,6 +847,7 @@ mod tests {
             old_path: None,
             kind: ChangeKind::Modified,
             blob: Some(blob.to_owned()),
+            indirect: false,
         };
         let check = |changes: Vec<ConfigChange>| ConfigCheck::of(changes).fingerprint();
         let one = check(vec![change(".mcp.json", "a"), change("CLAUDE.md", "b")]);
@@ -849,6 +862,15 @@ mod tests {
             check(vec![change(".mcp.json", "a"), change("CLAUDE.md", "c")])
         );
         assert_ne!(one, check(vec![change(".mcp.json", "a")]));
+        let link = ConfigChange {
+            indirect: true,
+            ..change(".claude", "c")
+        };
+        assert_eq!(
+            check(vec![change(".mcp.json", "a"), link]),
+            None,
+            "a link's target can change behind it"
+        );
         assert_eq!(ConfigCheck::Clean.fingerprint(), None);
         assert_eq!(ConfigCheck::Unchecked("x".into()).fingerprint(), None);
     }
