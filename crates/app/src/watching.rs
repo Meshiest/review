@@ -140,6 +140,8 @@ pub enum NoticeKind {
     Comment,
     MergedClosed,
     Reopened,
+    /// An agent review the user started suggested its verdict.
+    AgentReview,
 }
 
 impl NoticeKind {
@@ -152,6 +154,7 @@ impl NoticeKind {
             Self::Comment => settings.comments,
             Self::MergedClosed => settings.merged_closed,
             Self::Reopened => false,
+            Self::AgentReview => settings.agent_review,
         }
     }
 
@@ -627,6 +630,37 @@ impl Watching {
             |info| info.label.clone(),
         );
         let title = info.map(|info| info.title.clone()).unwrap_or_default();
+        self.record(key, (label, title), (kind, place, text), notify, now)
+    }
+
+    /// An agent review the user started on `info`'s pull request suggested
+    /// its verdict: listed, and a toast unless that kind is turned off. It
+    /// opens the Conversation, where the Submit review form is.
+    pub fn agent_review_done(
+        &mut self,
+        info: &PrInfo,
+        text: String,
+        now: Instant,
+    ) -> Option<Toast> {
+        self.record(
+            &info.key,
+            (info.label.clone(), info.title.clone()),
+            (NoticeKind::AgentReview, Place::Conversation(None), text),
+            true,
+            now,
+        )
+    }
+
+    /// Lists a change about `key`, named `label` and titled `title`, and
+    /// makes its toast when `notify` and the settings allow.
+    fn record(
+        &mut self,
+        key: &PrKey,
+        (label, title): (String, String),
+        (kind, place, text): (NoticeKind, Place, String),
+        notify: bool,
+        now: Instant,
+    ) -> Option<Toast> {
         self.activity.push_front(ActivityEntry {
             at: Utc::now(),
             key: key.clone(),
@@ -920,6 +954,30 @@ mod tests {
         });
         let later = now + COALESCE * 2;
         assert!(toasts(&watching.handle(change(1, comment("lee")), later)).is_empty());
+        assert_eq!(watching.activity().count(), 2, "still listed");
+    }
+
+    #[test]
+    fn a_finished_agent_review_is_listed_and_toasts_unless_turned_off() {
+        let mut watching = Watching::new(NotificationSettings::default());
+        let now = Instant::now();
+        let toast = watching
+            .agent_review_done(&info(1, false), "agent review done".to_owned(), now)
+            .expect("a toast");
+        assert_eq!(toast.kind, NoticeKind::AgentReview);
+        assert_eq!(toast.title, "o/r#1: agent review done");
+        assert_eq!(toast.place, Place::Conversation(None));
+
+        watching.set_settings(NotificationSettings {
+            agent_review: false,
+            ..NotificationSettings::default()
+        });
+        let later = now + COALESCE * 2;
+        assert!(
+            watching
+                .agent_review_done(&info(2, false), "agent review done".to_owned(), later)
+                .is_none()
+        );
         assert_eq!(watching.activity().count(), 2, "still listed");
     }
 

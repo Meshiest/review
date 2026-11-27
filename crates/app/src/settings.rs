@@ -403,6 +403,8 @@ pub struct NotificationSettings {
     /// A comment on your pull request.
     pub comments: bool,
     pub merged_closed: bool,
+    /// An agent review you started suggested its verdict.
+    pub agent_review: bool,
 }
 
 impl NotificationSettings {
@@ -423,6 +425,7 @@ impl Default for NotificationSettings {
             reviews: true,
             comments: true,
             merged_closed: true,
+            agent_review: true,
         }
     }
 }

@@ -342,6 +342,31 @@ impl Subscriptions {
         })
     }
 
+    /// An agent review on `key` suggested its verdict; `text` says which.
+    pub fn agent_review_done(&mut self, key: &PrKey, text: String, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        let info = session
+            .open_pr()
+            .filter(|open| &open.key == key)
+            .map(|open| &open.pr)
+            .or_else(|| session.inbox.get(key))
+            .map_or_else(
+                || PrInfo {
+                    key: key.clone(),
+                    label: format!("{}#{}", key.repo.path(), key.number),
+                    title: String::new(),
+                    authored: false,
+                    mine: false,
+                },
+                |pr| self.info(pr),
+            );
+        if let Some(toast) = self.core.agent_review_done(&info, text, Instant::now()) {
+            self.toaster.show(&toast);
+        }
+        self.schedule_flush(cx);
+        cx.notify();
+    }
+
     // ---- what the views read and toggle
 
     fn mine(&self, key: &PrKey, cx: &App) -> bool {

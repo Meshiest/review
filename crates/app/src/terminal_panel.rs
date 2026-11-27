@@ -324,6 +324,12 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// The agent suggested its review and the bar still says so.
+    #[must_use]
+    pub fn review_suggested(&self) -> bool {
+        matches!(self.done, Some(ReviewDone::Suggested(_)))
+    }
+
     fn dismiss_bar(&mut self, cx: &mut Context<Self>) {
         if self.done != Some(ReviewDone::CleaningUp) {
             self.done = None;

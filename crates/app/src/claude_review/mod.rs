@@ -37,6 +37,7 @@ use crate::panels::PanelKind;
 use crate::pr_header::{Facts, verdict_blocked};
 use crate::session::{OpenMode, Session};
 use crate::sink::Verdict;
+use crate::subscriptions::Subscriptions;
 use crate::terminal_panel::{Retry, RunState, TerminalPanel};
 use crate::terminals::{
     AgentCommand, Forward, LaunchTab, Prepared, TerminalSpec, Terminals, Where,
@@ -718,8 +719,17 @@ fn suggest_review(key: &PrKey, request: SuggestRequest, cx: &mut App) -> Result<
     let done = writing.update(cx, |writing, cx| writing.suggest_review(suggestion, cx));
     let panel = AgentReview::global(cx)
         .and_then(|review| review.read(cx).terminals.get(key)?.panel.upgrade());
+    let first = panel
+        .as_ref()
+        .is_none_or(|panel| !panel.read(cx).review_suggested());
     if let Some(panel) = panel {
         panel.update(cx, |panel, cx| panel.review_done(verdict, cx));
+    }
+    if first && let Some(subscriptions) = Subscriptions::global(cx) {
+        let text = done_text(verdict, pending(writing.read(cx)).len());
+        subscriptions.update(cx, |subscriptions, cx| {
+            subscriptions.agent_review_done(key, text, cx);
+        });
     }
     let mut text = match done {
         Suggested::Filled => format!(
@@ -745,6 +755,17 @@ fn suggest_review(key: &PrKey, request: SuggestRequest, cx: &mut App) -> Result<
          this suggestion.",
     );
     Ok(text)
+}
+
+/// What the notice of a finished review says: the verdict and how many of
+/// the agent's draft comments wait.
+fn done_text(verdict: Verdict, comments: usize) -> String {
+    let verdict = verdict.label();
+    match comments {
+        0 => format!("agent review done, suggests {verdict}"),
+        1 => format!("agent review done, suggests {verdict} with 1 comment"),
+        n => format!("agent review done, suggests {verdict} with {n} comments"),
+    }
 }
 
 /// Removes a finished review's `worktree` on a thread of its own, as the

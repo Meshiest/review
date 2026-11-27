@@ -1789,7 +1789,7 @@ impl Shell {
                 let color = match entry.kind {
                     NoticeKind::CiFailed => c.danger,
                     NoticeKind::CiRecovered | NoticeKind::CiFinished => c.ok,
-                    NoticeKind::Review | NoticeKind::Comment => c.info,
+                    NoticeKind::Review | NoticeKind::Comment | NoticeKind::AgentReview => c.info,
                     NoticeKind::MergedClosed | NoticeKind::Reopened => c.text_muted,
                 };
                 let subscriptions = subscriptions.clone();

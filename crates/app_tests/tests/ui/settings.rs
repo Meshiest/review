@@ -122,6 +122,8 @@ fn picker(shell: &mut ShellWindow) -> Option<&'static str> {
 #[gpui::test]
 fn the_font_list_floats_over_the_form(cx: &mut TestAppContext) {
     let mut shell = open_shell(cx, Options::default());
+    // Room under the button for the whole list.
+    shell.resize(1440.0, 1600.0);
     shell.keys("ctrl-,");
     let below = shell.bounds_of("family-buffer-font");
 

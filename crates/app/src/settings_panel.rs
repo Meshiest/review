@@ -478,6 +478,12 @@ impl SettingsPanel {
                     "Merged or closed",
                     n.merged_closed,
                     |s, on| s.merged_closed = on,
+                ))
+                .child(toggle(
+                    "notify-agent-review",
+                    "An agent review I started finished",
+                    n.agent_review,
+                    |s, on| s.agent_review = on,
                 )),
         )
         .child(

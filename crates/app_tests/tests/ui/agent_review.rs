@@ -42,8 +42,10 @@ use app::pr_header::{Menu, PrActions};
 use app::session::OpenMode;
 use app::settings_panel::{DirField, RowState, SettingsPanel, row_status_text};
 use app::sink::{ReviewCommand, ReviewSink, SinkError, SinkOutcome, Verdict};
+use app::subscriptions::Subscriptions;
 use app::terminal_panel::{ReviewDone, TerminalPanel};
 use app::terminals::{Outcome, Prepared, TerminalSpec, Terminals, WorktreeJob, WorktreeState};
+use app::watching::NoticeKind;
 use app::workspaces::{SaveState, Storage, Workspaces};
 use app::worktrees::{ReviewWorktree, Step, WorktreeInfo};
 use app::writing::{FROM_CLAUDE, Writing};
@@ -1004,6 +1006,19 @@ fn suggest(
     )
 }
 
+/// The texts of the activity list's finished agent reviews, newest first.
+fn agent_notices(shell: &mut ShellWindow) -> Vec<String> {
+    shell.update(|_, cx| {
+        let subscriptions = Subscriptions::global(cx).expect("installed");
+        subscriptions
+            .read(cx)
+            .activity()
+            .filter(|entry| entry.kind == NoticeKind::AgentReview)
+            .map(|entry| entry.text.clone())
+            .collect()
+    })
+}
+
 fn form(shell: &mut ShellWindow, writing: &Entity<Writing>) -> (Verdict, String) {
     shell.update(|_, cx| {
         let writing = writing.read(cx);
@@ -1042,6 +1057,11 @@ fn a_suggested_review_fills_in_the_form_and_waits_for_submit(cx: &mut TestAppCon
     let state = shell.update(|_, cx| writing.read(cx).suggestion_state());
     assert!(!state.verdict_from_claude && !state.summary_from_claude && state.offered);
     assert!(sink.commands().is_empty(), "nothing is sent");
+    assert_eq!(
+        agent_notices(&mut shell),
+        ["agent review done, suggests Approve"],
+        "the finished review is told"
+    );
 
     // Another verdict fills the form in, replacing the offer.
     let (text, error) = suggest(&mut shell, port, &token, "request_changes", "Needs a test.");
@@ -1050,6 +1070,11 @@ fn a_suggested_review_fills_in_the_form_and_waits_for_submit(cx: &mut TestAppCon
     assert_eq!(
         form(&mut shell, &writing),
         (Verdict::RequestChanges, "Needs a test.".to_owned())
+    );
+    assert_eq!(
+        agent_notices(&mut shell).len(),
+        1,
+        "a revised suggestion is not told again"
     );
 
     // The menu lists it; choosing it opens the form, filled in and marked.
