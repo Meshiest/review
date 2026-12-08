@@ -877,7 +877,7 @@ pub fn launch(key: &PrKey, workspace: WorkspaceEntry, cx: &mut App) {
             retry,
             cancel: Some(Terminals::cancel_for(key)),
         };
-        terminals.open_launch_tab(key, tab, Where::Split, cx);
+        terminals.open_launch_tab(key, tab, Where::Below, cx);
     });
     let machine = match machine {
         Ok(machine) => machine,

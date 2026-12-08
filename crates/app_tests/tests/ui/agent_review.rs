@@ -87,6 +87,29 @@ fn terminal_panels(shell: &mut ShellWindow) -> Vec<(PanelId, Entity<TerminalPane
     })
 }
 
+/// The main area's layout: `H[..]` and `V[..]` for splits, a group as its
+/// tabs' kinds joined by `+`.
+fn shape(shell: &mut ShellWindow) -> String {
+    use gpui_kit::component::dock::{PanelInfo, PanelState};
+
+    fn of(panel: &PanelState) -> String {
+        let names = |sep: &str, f: fn(&PanelState) -> String| {
+            panel.children.iter().map(f).collect::<Vec<_>>().join(sep)
+        };
+        match panel.info.axis() {
+            Some(gpui::Axis::Horizontal) => format!("H[{}]", names(",", of)),
+            Some(gpui::Axis::Vertical) => format!("V[{}]", names(",", of)),
+            None if matches!(panel.info, PanelInfo::Tabs { .. }) => {
+                names("+", |tab| tab.panel_name.clone())
+            }
+            None => panel.panel_name.clone(),
+        }
+    }
+    let dock = shell.dock();
+    let state = shell.update(|_, cx| dock.read(cx).dump(cx));
+    of(&state.center)
+}
+
 fn close_terminals(shell: &mut ShellWindow) {
     for (_, panel) in terminal_panels(shell) {
         if let Some(view) = shell.update(|_, cx| panel.read(cx).view().cloned()) {
@@ -356,6 +379,30 @@ fn with_a_workspace_claude_starts_in_a_terminal_and_a_second_click_focuses_it(
     shell.settle_until("the MCP config to go", |_| {
         !std::path::Path::new(&config).exists()
     });
+}
+
+#[gpui::test]
+fn the_agent_opens_under_its_pull_request_and_the_next_one_beside_both(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("agent-review-column");
+    let claude = fake_claude(&scratch);
+    let mut shell = open_shell(cx, Options::default());
+    let key = open_diff(&mut shell, 41);
+    install_workspace(&mut shell, &key, &scratch, &claude);
+    assert_eq!(shape(&mut shell), "H[Diff]");
+    start_review(&mut shell, &key);
+    assert_eq!(
+        shape(&mut shell),
+        "H[V[Diff,Terminal]]",
+        "the agent splits its pull request's group down"
+    );
+
+    open_diff(&mut shell, 42);
+    assert_eq!(
+        shape(&mut shell),
+        "H[V[Diff,Terminal],Diff]",
+        "the next pull request opens right of the whole column"
+    );
+    close_terminals(&mut shell);
 }
 
 #[gpui::test]

@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    Global, InteractiveElement as _, IntoElement, KeyContext, MouseButton, NavigationDirection,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    Task, WeakEntity, Window, actions, div, px,
+    AnyElement, App, AppContext as _, Axis, Context, Entity, FocusHandle, Focusable as _,
+    FontWeight, Global, InteractiveElement as _, IntoElement, KeyContext, MouseButton,
+    NavigationDirection, ParentElement, Render, SharedString, StatefulInteractiveElement as _,
+    Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -642,6 +642,9 @@ impl Shell {
                     .filter(|entry| entry.kind != PanelKind::Log && PanelId::from(entry.id) != id)
                     .find_map(|entry| self.place_of(PanelId::from(entry.id), cx))
             });
+        // A pull request that shares its column with what was split under it
+        // (its agent) keeps it: another one opens right of the whole column.
+        let column = main.and_then(|(node, _)| self.column_of(node, cx));
         self.dock.update(cx, |dock, cx| {
             dock.add_panel_view(handle, DockPlacement::Center, None, window, cx);
         });
@@ -656,6 +659,13 @@ impl Shell {
                 placement: Placement::Right,
                 size: Some(px(LOG_WIDTH)),
             }),
+            _ if replaced.is_none() && sibling.is_none() && column.is_some() => {
+                column.map(|node| InsertTarget::Split {
+                    node,
+                    placement: Placement::Right,
+                    size: None,
+                })
+            }
             _ => replaced
                 .map(|(node, ix)| (node, Some(ix)))
                 .or(sibling.map(|(node, _)| (node, None)))
@@ -671,6 +681,46 @@ impl Shell {
                 .update(cx, |dock, cx| dock.move_panel(id, target, window, cx));
         }
         Some(id)
+    }
+
+    /// The split stacking `node` over or under other groups in the main
+    /// area: the column it shares, as a pull request does with its agent.
+    fn column_of(&self, node: NodeId, cx: &App) -> Option<NodeId> {
+        let mut column = None;
+        self.dock
+            .read(cx)
+            .layout(DockPlacement::Center)?
+            .root()
+            .walk(&mut |parent| {
+                if let PaneRef::Split {
+                    axis: Axis::Vertical,
+                    children,
+                    ..
+                } = parent.kind()
+                    && children.iter().any(|child| child.id() == node)
+                {
+                    column = Some(parent.id());
+                }
+            });
+        column
+    }
+
+    /// The group of a tab of `key`, the last one shown when it is `key`'s.
+    fn pr_group(&self, key: &PrKey, cx: &App) -> Option<NodeId> {
+        let ids: Vec<PanelId> = self
+            .session
+            .read(cx)
+            .panels()
+            .iter()
+            .filter(|entry| entry.pr.as_ref() == Some(key))
+            .map(|entry| PanelId::from(entry.id))
+            .collect();
+        self.last_pr_panel
+            .filter(|id| ids.contains(id))
+            .into_iter()
+            .chain(ids)
+            .find_map(|id| self.place_of(id, cx))
+            .map(|(node, _)| node)
     }
 
     /// Moves `panel` into a new group right of the group it is in.
@@ -767,8 +817,9 @@ impl Shell {
     }
 
     /// Opens a terminal panel running `spec`: a tab in the main area's
-    /// current group, a split to its right, or beside the CI log (a split
-    /// at the log's width when there is no log yet). Focus goes to it.
+    /// current group, a split to its right, beside the CI log (a split at
+    /// the log's width when there is no log yet), or under its pull
+    /// request's group. Focus goes to it.
     pub fn add_terminal(
         &mut self,
         spec: TerminalSpec,
@@ -803,6 +854,12 @@ impl Shell {
             self.focus_terminal(&panel, window, cx);
             return;
         }
+        let below = match at {
+            Where::Below => Terminals::global(cx)
+                .and_then(|terminals| terminals.read(cx).pr_of(&panel))
+                .and_then(|key| self.pr_group(&key, cx)),
+            _ => None,
+        };
         let handle = tab_handle(panel.clone());
         let id = handle.panel_id(cx);
         let main = self.main_group(cx);
@@ -838,6 +895,11 @@ impl Shell {
                     size: Some(px(LOG_WIDTH * 1.5)),
                 }),
             },
+            Where::Below => below.or(main).map(|node| InsertTarget::Split {
+                node,
+                placement: Placement::Bottom,
+                size: None,
+            }),
         };
         if let Some(target) = target {
             self.dock

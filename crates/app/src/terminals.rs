@@ -727,6 +727,9 @@ pub enum Where {
     Split,
     /// Beside the CI job log, in the right-hand pane.
     RightPane,
+    /// A new group under the group of the pull request it is for, so the
+    /// pull request and its agent share one column.
+    Below,
 }
 
 impl Where {
@@ -738,6 +741,7 @@ impl Where {
             Self::Tab => "Tab",
             Self::Split => "Split",
             Self::RightPane => "Right pane",
+            Self::Below => "Below",
         }
     }
 
@@ -747,6 +751,7 @@ impl Where {
             Self::Tab => "picker-at-tab",
             Self::Split => "picker-at-split",
             Self::RightPane => "picker-at-right",
+            Self::Below => "picker-at-below",
         }
     }
 }
@@ -958,6 +963,15 @@ impl Terminals {
     #[must_use]
     pub fn pending(&self) -> Option<&PendingLaunch> {
         self.pending.as_ref()
+    }
+
+    /// The pull request whose launch tab `panel` is.
+    #[must_use]
+    pub fn pr_of(&self, panel: &Entity<TerminalPanel>) -> Option<PrKey> {
+        self.tabs
+            .iter()
+            .find(|(_, tab)| tab.entity_id() == panel.entity_id())
+            .map(|(key, _)| key.clone())
     }
 
     /// `key`'s launch tab while it shows the steps, before its program
